@@ -1,0 +1,645 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Brush = System.Windows.Media.Brush;
+using Brushes = System.Windows.Media.Brushes;
+using Color = System.Windows.Media.Color;
+using FontFamily = System.Windows.Media.FontFamily;
+using Image = System.Windows.Controls.Image;
+using Point = System.Windows.Point;
+
+namespace CustomTaskbar
+{
+    /// <summary>Кэш последних снимков окон (через PrintWindow), чтобы превью работало для свёрнутых, cloaked и нестандартных окон.</summary>
+    internal static class WindowPreviewCache
+    {
+        private class Entry
+        {
+            public BitmapSource Image;
+            public int Width, Height;
+            public DateTime CapturedAt;
+        }
+
+        private static readonly Dictionary<IntPtr, Entry> _cache = new();
+        private static readonly uint _selfPid = (uint)Environment.ProcessId;
+        private static int _workerBusy;
+        private static IntPtr _pendingHwnd;
+
+        public static bool TryGet(IntPtr h, out BitmapSource img, out int w, out int hgt)
+        {
+            lock (_cache)
+            {
+                if (_cache.TryGetValue(h, out var e) && e.Image != null)
+                {
+                    img = e.Image; w = e.Width; hgt = e.Height;
+                    return true;
+                }
+            }
+            img = null; w = 0; hgt = 0;
+            return false;
+        }
+
+        /// <summary>
+        /// Асинхронно ставит снимок окна в очередь на фоновый поток.
+        /// Никогда не блокирует UI-поток вызовом PrintWindow (который может зависнуть на занятых окнах или своём процессе).
+        /// </summary>
+        public static void QueueCapture(IntPtr h, int minAgeMs = 8000)
+        {
+            if (h == IntPtr.Zero || !Native.IsWindow(h) || !Native.IsWindowVisible(h)
+                || Native.IsIconic(h) || Native.IsCloaked(h) || Native.IsHungAppWindow(h))
+                return;
+
+            Native.GetWindowThreadProcessId(h, out uint pid);
+            if (pid == 0 || pid == _selfPid) return; // никогда не вызываем PrintWindow на окнах своего процесса!
+
+            lock (_cache)
+            {
+                if (_cache.TryGetValue(h, out var existing) && (DateTime.Now - existing.CapturedAt).TotalMilliseconds < minAgeMs)
+                    return;
+            }
+
+            System.Threading.Volatile.Write(ref _pendingHwnd, h);
+            if (System.Threading.Interlocked.CompareExchange(ref _workerBusy, 1, 0) != 0)
+                return;
+
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    while (true)
+                    {
+                        IntPtr next = System.Threading.Interlocked.Exchange(ref _pendingHwnd, IntPtr.Zero);
+                        if (next == IntPtr.Zero) break;
+                        if (Native.IsWindow(next) && Native.IsWindowVisible(next)
+                            && !Native.IsIconic(next) && !Native.IsCloaked(next) && !Native.IsHungAppWindow(next))
+                        {
+                            CaptureLive(next);
+                        }
+                    }
+                }
+                finally
+                {
+                    System.Threading.Volatile.Write(ref _workerBusy, 0);
+                    if (System.Threading.Volatile.Read(ref _pendingHwnd) != IntPtr.Zero &&
+                        System.Threading.Interlocked.CompareExchange(ref _workerBusy, 1, 0) == 0)
+                    {
+                        // Если окно пришло ровно на границе выхода — подхватываем разово.
+                        IntPtr last = System.Threading.Interlocked.Exchange(ref _pendingHwnd, IntPtr.Zero);
+                        try { if (last != IntPtr.Zero) CaptureLive(last); }
+                        finally { System.Threading.Volatile.Write(ref _workerBusy, 0); }
+                    }
+                }
+            });
+        }
+
+        public static BitmapSource CaptureLive(IntPtr h)
+        {
+            if (h == IntPtr.Zero || !Native.IsWindow(h) || Native.IsIconic(h) || Native.IsHungAppWindow(h))
+                return null;
+            Native.GetWindowThreadProcessId(h, out uint pid);
+            if (pid == 0 || pid == _selfPid) return null;
+            if (!Native.GetWindowRect(h, out var r)) return null;
+            int w = r.Right - r.Left, hgt = r.Bottom - r.Top;
+            if (w <= 16 || hgt <= 16 || w > 4096 || hgt > 4096) return null;
+
+            try
+            {
+                using var bmp = new Bitmap(w, hgt, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+                bool ok;
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    IntPtr hdc = g.GetHdc();
+                    try
+                    {
+                        ok = Native.PrintWindow(h, hdc, Native.PW_RENDERFULLCONTENT);
+                        if (!ok) ok = Native.PrintWindow(h, hdc, 0);
+                    }
+                    finally { g.ReleaseHdc(hdc); }
+                }
+                if (!ok) return null;
+
+                if (!HasVisibleContent(bmp)) return null;
+
+                // Сжимаем сохранённый снимок до разумного размера, чтобы не тратить лишнюю память.
+                const int maxCapW = 520;
+                Bitmap target = bmp;
+                Bitmap scaled = null;
+                if (w > maxCapW)
+                {
+                    int nw = maxCapW;
+                    int nh = Math.Max(1, (int)Math.Round(hgt * (maxCapW / (double)w)));
+                    scaled = new Bitmap(nw, nh, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+                    using (var sg = Graphics.FromImage(scaled))
+                    {
+                        sg.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                        sg.DrawImage(bmp, 0, 0, nw, nh);
+                    }
+                    target = scaled;
+                }
+
+                try
+                {
+                    BitmapSource src = ToBitmapSource(target);
+                    if (src == null) return null;
+                    lock (_cache)
+                    {
+                        Cleanup();
+                        _cache[h] = new Entry { Image = src, Width = w, Height = hgt, CapturedAt = DateTime.Now };
+                    }
+                    return src;
+                }
+                finally { scaled?.Dispose(); }
+            }
+            catch { return null; }
+        }
+
+        private static bool HasVisibleContent(Bitmap bmp)
+        {
+            var data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+            try
+            {
+                int stride = data.Stride;
+                int stepX = Math.Max(1, bmp.Width / 20);
+                int stepY = Math.Max(1, bmp.Height / 20);
+                for (int y = 0; y < bmp.Height; y += stepY)
+                {
+                    IntPtr row = data.Scan0 + y * stride;
+                    for (int x = 0; x < bmp.Width; x += stepX)
+                    {
+                        int rgb = Marshal.ReadInt32(row, x * 4) & 0x00FFFFFF;
+                        if (rgb != 0) return true;
+                    }
+                }
+                return false;
+            }
+            finally { bmp.UnlockBits(data); }
+        }
+
+        private static BitmapSource ToBitmapSource(Bitmap bmp)
+        {
+            var data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+            try
+            {
+                var src = BitmapSource.Create(
+                    bmp.Width, bmp.Height, 96, 96,
+                    PixelFormats.Bgr32, null,
+                    data.Scan0, data.Stride * bmp.Height, data.Stride);
+                src.Freeze();
+                return src;
+            }
+            finally { bmp.UnlockBits(data); }
+        }
+
+        private static void Cleanup()
+        {
+            if (_cache.Count < 15) return;
+            foreach (var k in _cache.Keys.Where(h => !Native.IsWindow(h)).ToList())
+                _cache.Remove(k);
+            if (_cache.Count > 40)
+            {
+                foreach (var k in _cache.OrderBy(kv => kv.Value.CapturedAt).Take(_cache.Count - 25).Select(kv => kv.Key).ToList())
+                    _cache.Remove(k);
+            }
+        }
+    }
+
+    /// <summary>Windows 11 style live previews of all windows of an app; hovering one "peeks" it full screen.</summary>
+    public class PreviewWindow : Window
+    {
+        // Sizes measured from the Windows 11 preview (single window ≈ 258 px wide, thumbnail ≈ 240 px).
+        private const double ThumbH = 136, MinW = 140, MaxW = 244, HeaderH = 30, CardPad = 5, Outer = 4;
+
+        private IntPtr _hwnd;
+        private readonly Grid _root = new();
+        private readonly StackPanel _row = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(Outer) };
+        private readonly List<(IntPtr thumb, FrameworkElement body, Native.SIZE size)> _thumbs = new();
+        private readonly DispatcherTimer _peekTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+        private readonly DispatcherTimer _animTimer = new() { Interval = TimeSpan.FromMilliseconds(15) };
+        private DateTime _animStart;
+        private int _finalY;
+        private IntPtr _peekTarget;
+        private bool _peeking, _dark = true, _backdrop;
+        private double _lastScale = 1;
+        private byte _lastThumbOpacity = 255;
+        private Brush _fg = Brushes.White;
+        private Brush _hover = new SolidColorBrush(Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF));
+        private Brush _solidBg = new SolidColorBrush(Color.FromRgb(0x2C, 0x2C, 0x2C));
+
+        public bool PeekEnabled { get; set; } = true;
+        /// <summary>Window kept visible during the peek (our bar; this preview is owned by it).</summary>
+        public IntPtr PeekExclude { get; set; }
+        public PeekOverlay Overlay { get; set; }
+        public bool Animations { get; set; } = true;
+        public TaskItem Item { get; private set; }
+        public event Action<IntPtr> WindowClicked;
+        public event Action<IntPtr> WindowCloseClicked;
+
+        public PreviewWindow()
+        {
+            WindowStyle = WindowStyle.None;
+            ResizeMode = ResizeMode.NoResize;
+            ShowInTaskbar = false;
+            ShowActivated = false;
+            Topmost = true;
+            Background = Brushes.Transparent;
+            FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
+            FontSize = 12;
+            _root.Children.Add(_row);
+            Content = _root;
+
+            _peekTimer.Tick += (_, _) => { _peekTimer.Stop(); StartPeek(_peekTarget); };
+            _animTimer.Tick += (_, _) => AnimateStep();
+            _row.SizeChanged += (_, _) =>
+            {
+                if (IsVisible && _thumbs.Count > 0)
+                    UpdateThumbs(_lastScale, _lastThumbOpacity);
+            };
+
+            SourceInitialized += (_, _) =>
+            {
+                _hwnd = new WindowInteropHelper(this).Handle;
+                long ex = Native.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE).ToInt64();
+                Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, (IntPtr)(ex | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE));
+                ApplyBackdrop();
+            };
+            new WindowInteropHelper(this).EnsureHandle();
+        }
+
+        private void ApplyBackdrop()
+        {
+            // Acrylic popup like Windows 11 (build 22621+); solid fallback elsewhere.
+            _backdrop = Environment.OSVersion.Version.Build >= 22621;
+            if (_backdrop)
+            {
+                var src = HwndSource.FromHwnd(_hwnd);
+                if (src?.CompositionTarget != null) src.CompositionTarget.BackgroundColor = Colors.Transparent;
+                Backdrop.Win11Popup(_hwnd, _dark);
+                Background = Brushes.Transparent;
+            }
+            else Background = _solidBg;
+        }
+
+        public void ApplyColors(bool dark, Brush fg)
+        {
+            _fg = fg;
+            _hover = new SolidColorBrush(dark ? Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x0C, 0, 0, 0));
+            _solidBg = new SolidColorBrush(dark ? Color.FromRgb(0x2C, 0x2C, 0x2C) : Color.FromRgb(0xF3, 0xF3, 0xF3));
+            if (_dark != dark) { _dark = dark; if (_hwnd != IntPtr.Zero) ApplyBackdrop(); }
+        }
+
+        private FrameworkElement BuildCard(IntPtr h, string fallbackTitle, ImageSource icon, double bodyW, bool hasLiveThumb, BitmapSource fallbackImage, bool minimized)
+        {
+            string winTitle = Native.GetTitle(h);
+            if (string.IsNullOrWhiteSpace(winTitle)) winTitle = fallbackTitle ?? "";
+
+            var appIcon = new Image { Source = icon, Width = 16, Height = 16, Margin = new Thickness(2, 0, 8, 0) };
+            RenderOptions.SetBitmapScalingMode(appIcon, BitmapScalingMode.HighQuality);
+            var title = new TextBlock
+            {
+                Text = winTitle, Foreground = _fg, VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                ToolTip = winTitle
+            };
+
+            // Close button: appears on hover, turns red (like Windows).
+            var x = new TextBlock
+            {
+                Text = "", FontFamily = (FontFamily)Application.Current.Resources["IconFont"], FontSize = 10,
+                Foreground = _fg, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+            };
+            var close = new Border
+            {
+                Width = 28, Height = 26, CornerRadius = new CornerRadius(4), Background = Brushes.Transparent,
+                Child = x, Visibility = Visibility.Hidden, ToolTip = Lang.Get("Preview_Close")
+            };
+            close.MouseEnter += (_, _) => { close.Background = new SolidColorBrush(Color.FromRgb(0xC4, 0x2B, 0x1C)); x.Foreground = Brushes.White; };
+            close.MouseLeave += (_, _) => { close.Background = Brushes.Transparent; x.Foreground = _fg; };
+            close.MouseLeftButtonUp += (_, e) => { e.Handled = true; WindowCloseClicked?.Invoke(h); };
+
+            var header = new DockPanel { Height = HeaderH };
+            DockPanel.SetDock(close, Dock.Right);
+            DockPanel.SetDock(appIcon, Dock.Left);
+            header.Children.Add(close);
+            header.Children.Add(appIcon);
+            header.Children.Add(title);
+
+            var body = new Grid { Width = bodyW, Height = ThumbH, Margin = new Thickness(0, 2, 0, 0), ClipToBounds = true };
+            if (!hasLiveThumb)
+            {
+                if (fallbackImage != null)
+                {
+                    var img = new Image
+                    {
+                        Source = fallbackImage, Stretch = Stretch.Uniform,
+                        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+                    };
+                    RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+                    body.Children.Add(img);
+                    if (minimized)
+                    {
+                        body.Children.Add(new Border
+                        {
+                            Background = new SolidColorBrush(Color.FromArgb(0xB8, 0x18, 0x18, 0x18)),
+                            CornerRadius = new CornerRadius(4),
+                            Padding = new Thickness(6, 2, 6, 2),
+                            HorizontalAlignment = HorizontalAlignment.Right,
+                            VerticalAlignment = VerticalAlignment.Bottom,
+                            Margin = new Thickness(4),
+                            Child = new TextBlock { Text = Lang.Get("Preview_Minimized"), FontSize = 10, Foreground = Brushes.White }
+                        });
+                    }
+                }
+                else
+                {
+                    // Стильная карточка-заглушка, если окно было свёрнуто заранее или недоступно для захвата.
+                    var placeholderBg = new Border
+                    {
+                        CornerRadius = new CornerRadius(4),
+                        Background = new SolidColorBrush(_dark ? Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x0E, 0, 0, 0))
+                    };
+                    var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+                    var bigIcon = new Image { Source = icon, Width = 42, Height = 42, HorizontalAlignment = HorizontalAlignment.Center };
+                    RenderOptions.SetBitmapScalingMode(bigIcon, BitmapScalingMode.HighQuality);
+                    stack.Children.Add(bigIcon);
+                    if (minimized)
+                    {
+                        stack.Children.Add(new TextBlock
+                        {
+                            Text = Lang.Get("Preview_Minimized"), FontSize = 11, Margin = new Thickness(0, 6, 0, 0),
+                            Foreground = _fg, Opacity = 0.72, HorizontalAlignment = HorizontalAlignment.Center
+                        });
+                    }
+                    placeholderBg.Child = stack;
+                    body.Children.Add(placeholderBg);
+                }
+            }
+
+            var panel = new DockPanel { Width = bodyW }; // title gets trimmed, card = thumbnail width
+            DockPanel.SetDock(header, Dock.Top);
+            panel.Children.Add(header);
+            var toolbar = BuildToolbar(h);
+            if (toolbar != null) { DockPanel.SetDock(toolbar, Dock.Bottom); panel.Children.Add(toolbar); }
+            panel.Children.Add(body);
+
+            var card = new Border
+            {
+                Child = panel, Padding = new Thickness(CardPad), CornerRadius = new CornerRadius(6),
+                Background = Brushes.Transparent, Margin = new Thickness(0), Tag = body
+            };
+            card.MouseEnter += (_, _) => { card.Background = _hover; close.Visibility = Visibility.Visible; };
+            card.MouseLeave += (_, _) => { card.Background = Brushes.Transparent; close.Visibility = Visibility.Hidden; };
+            // "Show window full screen" only while resting on the picture itself — not on the edge,
+            // the title or the app's buttons (like Windows).
+            body.Background = Brushes.Transparent;
+            body.MouseEnter += (_, _) => { if (PeekEnabled) { _peekTarget = h; _peekTimer.Stop(); _peekTimer.Start(); } };
+            body.MouseLeave += (_, _) => { _peekTimer.Stop(); EndPeek(); };
+            card.MouseUp += (_, e) =>
+            {
+                if (e.Handled) return;
+                if (e.ChangedButton == MouseButton.Left) WindowClicked?.Invoke(h);
+                else if (e.ChangedButton == MouseButton.Middle) WindowCloseClicked?.Invoke(h);
+            };
+            return card;
+        }
+
+        public event Action<IntPtr, ThumbButton> ThumbClicked;
+
+        /// <summary>The app's own buttons under its preview (Discord mic/camera, players...), Windows 11 style.</summary>
+        private FrameworkElement BuildToolbar(IntPtr h)
+        {
+            var buttons = ThumbButtons.For(h);
+            if (buttons.Count == 0) return null;
+            var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) };
+            var normal = new SolidColorBrush(_dark ? Color.FromArgb(0x0F, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x0A, 0, 0, 0));
+            var hover = new SolidColorBrush(_dark ? Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x14, 0, 0, 0));
+            foreach (var b in buttons)
+            {
+                var img = new Image { Source = b.Icon, Width = 16, Height = 16 };
+                RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+                var bg = b.NoBackground ? Brushes.Transparent : normal;
+                var cell = new Border
+                {
+                    Width = 40, Height = 32, Margin = new Thickness(2, 0, 2, 0), CornerRadius = new CornerRadius(4),
+                    Background = bg, Child = img, ToolTip = string.IsNullOrEmpty(b.Tip) ? null : b.Tip,
+                    Opacity = b.Disabled ? 0.4 : 1
+                };
+                if (!b.Disabled && !b.NonInteractive)
+                {
+                    cell.MouseEnter += (_, _) => cell.Background = hover;
+                    cell.MouseLeave += (_, _) => cell.Background = bg;
+                    cell.MouseLeftButtonDown += (_, e) => { e.Handled = true; cell.Opacity = 0.7; };
+                    cell.MouseLeftButtonUp += (_, e) => { e.Handled = true; cell.Opacity = 1; ThumbClicked?.Invoke(h, b); };
+                    cell.MouseUp += (_, e) => e.Handled = true; // don't activate the window under it
+                }
+                row.Children.Add(cell);
+            }
+            return row;
+        }
+
+        private static bool TryRegisterLiveThumb(IntPtr destHwnd, IntPtr srcHwnd, out IntPtr thumb, out Native.SIZE size)
+        {
+            thumb = IntPtr.Zero;
+            size = new Native.SIZE();
+            if (destHwnd == IntPtr.Zero || srcHwnd == IntPtr.Zero || !Native.IsWindow(srcHwnd)
+                || Native.IsIconic(srcHwnd) || Native.IsCloaked(srcHwnd))
+                return false;
+
+            if (Native.DwmRegisterThumbnail(destHwnd, srcHwnd, out thumb) == 0 && thumb != IntPtr.Zero)
+            {
+                if (Native.DwmQueryThumbnailSourceSize(thumb, out size) == 0 && size.cx > 0 && size.cy > 0)
+                    return true;
+                Native.DwmUnregisterThumbnail(thumb);
+                thumb = IntPtr.Zero;
+            }
+
+            // Для некоторых UWP-окон (ApplicationFrameWindow) DWM-миниатюра может жить на дочернем CoreWindow.
+            IntPtr core = Native.FindWindowEx(srcHwnd, IntPtr.Zero, "Windows.UI.Core.CoreWindow", null);
+            if (core != IntPtr.Zero && Native.DwmRegisterThumbnail(destHwnd, core, out thumb) == 0 && thumb != IntPtr.Zero)
+            {
+                if (Native.DwmQueryThumbnailSourceSize(thumb, out size) == 0 && size.cx > 0 && size.cy > 0)
+                    return true;
+                Native.DwmUnregisterThumbnail(thumb);
+                thumb = IntPtr.Zero;
+            }
+            return false;
+        }
+
+        /// <summary>Shows previews centred above <paramref name="anchorCenterX"/>, bottom at <paramref name="anchorTop"/> (screen px).</summary>
+        public void ShowFor(TaskItem item, int anchorCenterX, int anchorTop, IReadOnlyList<IntPtr> windowsOverride = null)
+        {
+            var validWindows = (windowsOverride ?? item.Windows).Where(Native.IsWindow).ToList();
+            if (validWindows.Count == 0) { HidePreview(); return; }
+
+            bool wasVisible = IsVisible;
+            EndPeek();
+            ReleaseThumbs();
+            Item = item;
+            _row.Children.Clear();
+
+            var monitor = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(anchorCenterX, anchorTop - 1)).Bounds;
+            double scale = Native.DpiScaleAt(anchorCenterX, anchorTop - 1);
+            if (scale <= 0) scale = 1;
+            _lastScale = scale;
+
+            // Перемещаем окно на нужный монитор до Show(), чтобы сразу использовался верный DPI и не было скачка.
+            if (!wasVisible)
+            {
+                Left = (anchorCenterX / scale) - 120;
+                Top = (anchorTop / scale) - 200;
+            }
+
+            // Сначала регистрируем миниатюры / снимки, чтобы знать ширину каждой карточки.
+            var bodies = new List<(IntPtr h, IntPtr thumb, Native.SIZE size, BitmapSource fallback, bool minimized, double w)>();
+            foreach (var h in validWindows)
+            {
+                bool minimized = Native.IsIconic(h);
+                bool cloaked = Native.IsCloaked(h);
+                IntPtr thumb = IntPtr.Zero;
+                var size = new Native.SIZE();
+                BitmapSource fallback = null;
+
+                if (TryRegisterLiveThumb(_hwnd, h, out thumb, out size))
+                {
+                    // Параллельно запоминаем свежий снимок в фоне для случая, если окно позже свернут.
+                    WindowPreviewCache.QueueCapture(h, 5000);
+                }
+                else
+                {
+                    if (WindowPreviewCache.TryGet(h, out var cachedImg, out int cw, out int ch))
+                    {
+                        fallback = cachedImg;
+                        size = new Native.SIZE { cx = cw, cy = ch };
+                    }
+                    if (!minimized)
+                        WindowPreviewCache.QueueCapture(h, 4000);
+                }
+
+                double bw = size.cx > 0 && size.cy > 0 ? Math.Clamp(ThumbH * size.cx / size.cy, MinW, MaxW) : 200;
+                bodies.Add((h, thumb, size, fallback, minimized || cloaked, bw));
+            }
+
+            foreach (var b in bodies)
+            {
+                var card = BuildCard(b.h, item.AppName, item.Icon, b.w, b.thumb != IntPtr.Zero, b.fallback, b.minimized);
+                _row.Children.Add(card);
+                if (b.thumb != IntPtr.Zero) _thumbs.Add((b.thumb, (FrameworkElement)((Border)card).Tag, b.size));
+            }
+
+            SizeToContent = SizeToContent.WidthAndHeight;
+            if (!IsVisible) Show();
+
+            if (Math.Abs(Native.GetDpiForWindow(_hwnd) / 96.0 - scale) > 0.01)
+                Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, anchorCenterX, anchorTop - (int)(100 * scale), 0, 0, 0x1 /*NOSIZE*/ | Native.SWP_NOACTIVATE);
+            UpdateLayout();
+
+            int w = Math.Max(1, (int)Math.Ceiling(ActualWidth * scale));
+            int hgt = Math.Max(1, (int)Math.Ceiling(ActualHeight * scale));
+            int minX = monitor.Left + (int)(8 * scale);
+            int x = Math.Clamp(anchorCenterX - w / 2, minX, Math.Max(minX, monitor.Right - w - (int)(8 * scale)));
+            _finalY = Math.Max(monitor.Top + (int)(4 * scale), anchorTop - hgt - (int)(8 * scale));
+
+            bool animate = Animations && !wasVisible;
+            int startY = animate ? _finalY + (int)(10 * scale) : _finalY;
+            Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, x, startY, w, hgt, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+            byte initAlpha = animate ? (byte)0 : (byte)255;
+            _lastThumbOpacity = initAlpha;
+            UpdateThumbs(scale, initAlpha);
+            _root.Opacity = animate ? 0 : 1;
+            if (animate) { _animStart = DateTime.Now; _animTimer.Start(); }
+
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+            {
+                if (IsVisible && _thumbs.Count > 0) UpdateThumbs(_lastScale, _lastThumbOpacity);
+            });
+        }
+
+        /// <summary>Slide up + fade in (window, content and DWM thumbnails together).</summary>
+        private void AnimateStep()
+        {
+            double t = Math.Min(1, (DateTime.Now - _animStart).TotalMilliseconds / 160);
+            double e = 1 - Math.Pow(1 - t, 3); // ease-out cubic
+            double scale = Native.GetDpiForWindow(_hwnd) / 96.0;
+            if (scale <= 0) scale = _lastScale;
+            _lastScale = scale;
+            int y = _finalY + (int)Math.Round((1 - e) * 10 * scale);
+            if (Native.GetWindowRect(_hwnd, out var r))
+                Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, r.Left, y, 0, 0, 0x1 /*NOSIZE*/ | Native.SWP_NOACTIVATE);
+            _root.Opacity = e;
+            _lastThumbOpacity = (byte)(255 * e);
+            UpdateThumbs(scale, _lastThumbOpacity);
+            if (t >= 1) _animTimer.Stop();
+        }
+
+        private void UpdateThumbs(double scale, byte opacity)
+        {
+            double wpfDpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
+            double s = wpfDpi > 0 ? wpfDpi : scale;
+            if (s <= 0) s = 1;
+            foreach (var (thumb, body, size) in _thumbs)
+            {
+                if (size.cx <= 0 || size.cy <= 0) continue;
+                Point origin;
+                try { origin = body.TranslatePoint(new Point(0, 0), this); }
+                catch { continue; }
+                double bw = body.ActualWidth > 0 ? body.ActualWidth : body.Width;
+                double bh = body.ActualHeight > 0 ? body.ActualHeight : body.Height;
+                double areaW = bw * s, areaH = bh * s;
+                if (areaW <= 0 || areaH <= 0) continue;
+                double k = Math.Min(areaW / size.cx, areaH / size.cy);
+                int tw = Math.Max(1, (int)(size.cx * k)), th = Math.Max(1, (int)(size.cy * k));
+                int left = (int)Math.Round(origin.X * s + (areaW - tw) / 2);
+                int top = (int)Math.Round(origin.Y * s + (areaH - th) / 2);
+                var p = new Native.DWM_THUMBNAIL_PROPERTIES
+                {
+                    dwFlags = 0x1 | 0x4 | 0x8 | 0x10,
+                    rcDestination = new Native.RECT { Left = left, Top = top, Right = left + tw, Bottom = top + th },
+                    opacity = opacity,
+                    fVisible = true,
+                    fSourceClientAreaOnly = false
+                };
+                Native.DwmUpdateThumbnailProperties(thumb, ref p);
+            }
+        }
+
+        private void ReleaseThumbs()
+        {
+            foreach (var t in _thumbs) Native.DwmUnregisterThumbnail(t.thumb);
+            _thumbs.Clear();
+        }
+
+        private void StartPeek(IntPtr target)
+        {
+            if (target == IntPtr.Zero || Native.IsIconic(target) || Native.IsCloaked(target)) return;
+            if (Overlay == null) return;
+            Overlay.ShowPeek(target, PeekExclude, _hwnd); // bar, then this preview, stay above the peek
+            _peeking = true;
+        }
+
+        public void EndPeek()
+        {
+            _peekTimer.Stop();
+            if (!_peeking) return;
+            Overlay?.HidePeek();
+            _peeking = false;
+        }
+
+        public void HidePreview()
+        {
+            _animTimer.Stop();
+            EndPeek();
+            ReleaseThumbs();
+            Item = null;
+            if (IsVisible) Hide();
+        }
+    }
+}

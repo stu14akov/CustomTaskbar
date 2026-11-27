@@ -1,0 +1,219 @@
+﻿<Window x:Class="CustomTaskbar.StartMenu"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Пуск" WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True"
+        Width="834" Height="816" Background="Transparent"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13">
+    <Window.Resources>
+        <!-- tile / list button: hover like Windows 11, slight press squish -->
+        <CornerRadius x:Key="TileCorner">4</CornerRadius>
+        <CornerRadius x:Key="CardCorner">8</CornerRadius>
+
+        <Style x:Key="Tile" TargetType="Button">
+            <Setter Property="Foreground" Value="{DynamicResource SText}"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" CornerRadius="{DynamicResource TileCorner}" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter x:Name="Cp" RenderTransformOrigin="0.5,0.5"
+                                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}">
+                                <ContentPresenter.RenderTransform><ScaleTransform x:Name="Sc"/></ContentPresenter.RenderTransform>
+                            </ContentPresenter>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SHover}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard><Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="Sc" Storyboard.TargetProperty="ScaleX" To="0.94" Duration="0:0:0.08"/>
+                                        <DoubleAnimation Storyboard.TargetName="Sc" Storyboard.TargetProperty="ScaleY" To="0.94" Duration="0:0:0.08"/>
+                                    </Storyboard></BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard><Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="Sc" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.15"/>
+                                        <DoubleAnimation Storyboard.TargetName="Sc" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.15"/>
+                                    </Storyboard></BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- "Показать все >" / "Вид: Категория" link buttons -->
+        <Style x:Key="LinkBtn" TargetType="Button" BasedOn="{StaticResource Tile}">
+            <Setter Property="Padding" Value="10,5"/>
+        </Style>
+
+        <!-- category card -->
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="CornerRadius" Value="{DynamicResource CardCorner}"/>
+            <Setter Property="Background" Value="{DynamicResource SCard}"/>
+            <Setter Property="Margin" Value="6"/>
+        </Style>
+
+        <Style x:Key="ResultItem" TargetType="ListBoxItem">
+            <Setter Property="Foreground" Value="{DynamicResource SText}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Grid Margin="0,1">
+                            <Border x:Name="Bd" CornerRadius="{DynamicResource TileCorner}" Background="Transparent" Padding="10,8">
+                                <ContentPresenter/>
+                            </Border>
+                            <Border x:Name="Mark" Width="3" Height="16" CornerRadius="1.5" HorizontalAlignment="Left"
+                                    Background="{DynamicResource SAccent}" Visibility="Hidden"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SHover}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SHover}"/>
+                                <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="FooterBtn" TargetType="Button" BasedOn="{StaticResource Tile}">
+            <Setter Property="Width" Value="40"/>
+            <Setter Property="Height" Value="40"/>
+            <Setter Property="Margin" Value="2,0"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid x:Name="Root">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="64"/>
+        </Grid.RowDefinitions>
+
+        <Canvas x:Name="EventLayer" Grid.RowSpan="4" IsHitTestVisible="False" ClipToBounds="True" Visibility="Collapsed" Panel.ZIndex="10"/>
+
+        <!-- search box (top, like the current Windows 11 Start) -->
+        <Border x:Name="SearchChrome" Margin="32,16,32,0" Height="34" CornerRadius="17" Background="{DynamicResource SSearch}"
+                BorderBrush="{DynamicResource SLine}" BorderThickness="1">
+            <Grid>
+                <Canvas Width="16" Height="16" HorizontalAlignment="Left" Margin="16,0,0,0" VerticalAlignment="Center">
+                    <Ellipse Width="11" Height="11" StrokeThickness="1.8" Stroke="#FF4CC2FF"/>
+                    <Line X1="9.5" Y1="9.5" X2="14.5" Y2="14.5" StrokeThickness="2" Stroke="#FF1A8CE6" StrokeEndLineCap="Round"/>
+                </Canvas>
+                <TextBlock x:Name="Placeholder" Text="Поиск приложений, параметров и документов" Margin="44,0,16,0"
+                           VerticalAlignment="Center" Foreground="{DynamicResource SText2}" IsHitTestVisible="False"/>
+                <TextBox x:Name="SearchBox" Margin="40,0,16,0" VerticalAlignment="Center" Background="Transparent"
+                         BorderThickness="0" Foreground="{DynamicResource SText}" CaretBrush="{DynamicResource SText}"
+                         FontSize="13" TextChanged="Search_TextChanged" PreviewKeyDown="Search_KeyDown"/>
+            </Grid>
+        </Border>
+
+        <!-- HOME: one scrolling page: pinned, recommended, all -->
+        <!-- scrollbar hidden like Windows (wheel still scrolls) -->
+        <ScrollViewer x:Name="HomeView" Grid.Row="1" Margin="0,16,0,0" VerticalScrollBarVisibility="Hidden">
+            <StackPanel Margin="60,8,52,16">
+                <TextBlock x:Name="PinnedLabel" Text="Закреплено" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource SText}" Margin="0,0,0,12"/>
+                <UniformGrid x:Name="PinnedGrid" Columns="8" Margin="-14,0,-14,0"/>
+
+                <DockPanel x:Name="RecommendedHeader" Margin="0,24,0,8">
+                    <Button DockPanel.Dock="Right" Style="{StaticResource LinkBtn}" Click="ShowAllRecent_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock x:Name="RecentToggleText" Text="Показать все" FontSize="12"/>
+                            <TextBlock Text="&#xE76C;" FontFamily="{StaticResource IconFont}" FontSize="9" Margin="8,1,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                    <TextBlock x:Name="RecommendedLabel" Text="Рекомендуем" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource SText}" VerticalAlignment="Center"/>
+                </DockPanel>
+                <UniformGrid x:Name="RecommendedGrid" Columns="3" Margin="-14,0,-14,0"/>
+
+                <DockPanel Margin="0,24,0,8">
+                    <Button x:Name="ViewButton" DockPanel.Dock="Right" Style="{StaticResource LinkBtn}" Click="View_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock x:Name="ViewText" Text="Вид: Категория" FontSize="12"/>
+                            <TextBlock Text="&#xE70D;" FontFamily="{StaticResource IconFont}" FontSize="9" Margin="8,1,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                    <TextBlock x:Name="AllLabel" Text="Все" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource SText}" VerticalAlignment="Center"/>
+                </DockPanel>
+                <StackPanel x:Name="AllPanel" Margin="-14,0,-14,0"/>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- SEARCH RESULTS -->
+        <Grid x:Name="SearchView" Grid.Row="1" Margin="32,16,32,0" Visibility="Collapsed">
+            <ListBox x:Name="ResultsList" Background="Transparent" BorderThickness="0"
+                     ItemContainerStyle="{StaticResource ResultItem}" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     MouseLeftButtonUp="Results_Click">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Orientation="Horizontal">
+                            <Grid Width="28" Height="28" Margin="0,0,14,0">
+                                <Image Source="{Binding Icon}" Width="24" Height="24" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                <TextBlock Text="{Binding Glyph}" FontFamily="{StaticResource IconFont}" FontSize="18"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource SText}"/>
+                            </Grid>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" MaxWidth="660"/>
+                                <TextBlock Text="{Binding Subtitle}" FontSize="12" Foreground="{DynamicResource SText2}"
+                                           TextTrimming="CharacterEllipsis" MaxWidth="660"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </Grid>
+
+        <!-- footer: user + folders + settings + power -->
+        <Border Grid.Row="3" Background="{DynamicResource SFooter}" BorderBrush="{DynamicResource SLine}" BorderThickness="0,1,0,0">
+            <DockPanel Margin="52,0,52,0">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="FooterDocs" Style="{StaticResource FooterBtn}" ToolTip="Документы" Tag="shell:Personal" Click="Folder_Click">
+                        <TextBlock Text="&#xE8A5;" FontFamily="{StaticResource IconFont}" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Button>
+                    <Button x:Name="FooterDownloads" Style="{StaticResource FooterBtn}" ToolTip="Загрузки" Tag="shell:Downloads" Click="Folder_Click">
+                        <TextBlock Text="&#xE896;" FontFamily="{StaticResource IconFont}" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Button>
+                    <Button x:Name="FooterNetwork" Style="{StaticResource FooterBtn}" ToolTip="Сеть" Tag="shell:NetworkPlacesFolder" Click="Folder_Click">
+                        <TextBlock Text="&#xE968;" FontFamily="{StaticResource IconFont}" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Button>
+                    <Button x:Name="FooterPersonal" Style="{StaticResource FooterBtn}" ToolTip="Личная папка" Tag="shell:UsersFilesFolder" Click="Folder_Click">
+                        <TextBlock Text="&#xEC25;" FontFamily="{StaticResource IconFont}" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Button>
+                    <Button x:Name="FooterExplorer" Style="{StaticResource FooterBtn}" ToolTip="Проводник" Tag="explorer" Click="Folder_Click">
+                        <TextBlock Text="&#xE8B7;" FontFamily="{StaticResource IconFont}" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Button>
+                    <Button x:Name="FooterSettings" Style="{StaticResource FooterBtn}" ToolTip="Параметры" Tag="ms-settings:" Click="Folder_Click">
+                        <TextBlock Text="&#xE713;" FontFamily="{StaticResource IconFont}" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Button>
+                    <Button x:Name="PowerButton" Style="{StaticResource FooterBtn}" Click="Power_Click" ToolTip="Выключение">
+                        <Grid Width="18" Height="18">
+                            <TextBlock Text="&#xE7E8;" FontFamily="{StaticResource IconFont}" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Ellipse x:Name="PowerDot" Width="7" Height="7" Fill="#FFF7901E" HorizontalAlignment="Right"
+                                     VerticalAlignment="Top" Margin="0,-2,-3,0" Visibility="Collapsed"/>
+                        </Grid>
+                    </Button>
+                </StackPanel>
+                <Button Style="{StaticResource Tile}" HorizontalAlignment="Left" Padding="8,6" Click="User_Click" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                        <Grid Width="32" Height="32">
+                            <Ellipse Fill="{DynamicResource SAvatar}"/>
+                            <TextBlock Text="&#xE77B;" FontFamily="{StaticResource IconFont}" FontSize="16"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource SText2}"/>
+                            <Ellipse x:Name="UserPicture"/>
+                        </Grid>
+                        <TextBlock x:Name="UserName" Margin="12,0,0,0" VerticalAlignment="Center" FontSize="12"/>
+                    </StackPanel>
+                </Button>
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>
