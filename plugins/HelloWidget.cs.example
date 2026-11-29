@@ -1,0 +1,31 @@
+using System;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+
+// Чтобы включить этот пример виджета: переименуйте файл в HelloWidget.cs
+// и нажмите «Перезагрузить плагины» в настройках (или перезапустите CustomTaskbar).
+public class HelloWidgetPlugin : CustomTaskbar.ITaskbarPlugin
+{
+    private TextBlock _label;
+    public string Name => "Hello Stats Widget";
+
+    public FrameworkElement CreateWidget(CustomTaskbar.PluginContext ctx)
+    {
+        _label = new TextBlock
+        {
+            Text = "⚡ Plugin OK",
+            Foreground = Brushes.White,
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(6, 0, 6, 0)
+        };
+        return _label;
+    }
+
+    public void OnTick(CustomTaskbar.PluginContext ctx)
+    {
+        if (_label != null)
+            _label.Text = $"⚡ CPU {ctx.CpuPercent()}%";
+    }
+}
