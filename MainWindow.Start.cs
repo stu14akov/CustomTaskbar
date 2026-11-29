@@ -39,8 +39,11 @@ namespace CustomTaskbar
             else Native.WinKey(search ? (byte)0x53 : (byte)0);
         }
 
-        private void UpdateWinKeyHook() =>
+        private void UpdateWinKeyHook()
+        {
             WinKeyHook.Enabled = _theme.CustomStart && _theme.WinKeyOpensStart && !_usingSystem;
+            WinKeyHook.NumberShortcutsEnabled = _theme.WinNumberShortcuts && !_usingSystem;
+        }
 
         internal void HideStart() => _start?.HideMenu();
 
@@ -53,6 +56,12 @@ namespace CustomTaskbar
                     if (other != this) other.HideStart();
                 _start ??= new StartMenu(this);
                 Native.GetWindowRect(_hwnd, out var bar);
+                bool effAutoHide = MonCfg()?.AutoHide ?? _theme.AutoHide;
+                if (effAutoHide && _barRect.Bottom > _barRect.Top)
+                {
+                    bar = _barRect;
+                    _autoShown = true;
+                }
                 bool center = string.Equals(_theme.Alignment, "center", StringComparison.OrdinalIgnoreCase);
                 HidePreview();
                 _start.Toggle(bar, center, search);

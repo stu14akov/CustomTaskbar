@@ -28,6 +28,8 @@ namespace CustomTaskbar
             ("Behaviour",  "Page_Behaviour",  ""),
             ("Start",      "Page_Start",      ""),
             ("Widgets",    "Page_Widgets",    ""),
+            ("Layout",     "Page_Layout",     ""),
+            ("Plugins",    "Page_Plugins",    ""),
             ("Themes",     "Page_Themes",     ""),
             ("Data",       "Page_Data",       ""),
         };
@@ -205,6 +207,8 @@ namespace CustomTaskbar
                 case "Behaviour":  PageBehaviour(); break;
                 case "Start":      PageStart(); break;
                 case "Widgets":    PageWidgets(); break;
+                case "Layout":     PageLayout(); break;
+                case "Plugins":    PagePlugins(); break;
                 case "Themes":     PageThemes(); break;
                 default:           PageData(); break;
             }
@@ -242,6 +246,11 @@ namespace CustomTaskbar
             ColorRow(Lang.Get("App_ActiveBg"), null, nameof(Theme.ActiveBackground));
             Toggle(Lang.Get("App_LightTheme"), Lang.Get("App_LightThemeDesc"), nameof(Theme.LightTheme), rebuild: true);
             Toggle(Lang.Get("App_Animations"), Lang.Get("App_AnimationsDesc"), nameof(Theme.Animations));
+            Toggle("Увеличение значков (macOS Dock)", "Плавное увеличение иконок при наведении мыши", nameof(Theme.DockMagnification), rebuild: true);
+            if (T.DockMagnification)
+                SliderRow("Сила увеличения Dock", null, nameof(Theme.DockScale), 1.15, 1.8, "x", percent: false);
+            Choice("Стиль превью окон", null, nameof(Theme.PreviewStyle),
+                ("Default", "Обычный"), ("Compact", "Компактный"), ("Large", "Крупный"), ("Minimal", "Мини"));
         }
 
         private void PageSize()
@@ -275,6 +284,24 @@ namespace CustomTaskbar
             Toggle(Lang.Get("El_Date"), null, nameof(Theme.ShowDate));
             Toggle(Lang.Get("El_Seconds"), null, nameof(Theme.ShowSeconds));
             Toggle(Lang.Get("El_Bell"), null, nameof(Theme.ShowBell));
+            Toggle("Счётчик уведомлений Windows", "Показывать количество непрочитанных тостов на значке колокольчика", nameof(Theme.ShowNotificationCount));
+            Toggle("Календарь и погода по клику на часы", "Открывать свой попап вместо панели Windows", nameof(Theme.CustomClockFlyout));
+            Toggle("Быстрые переключатели и аудиомикшер", "По клику на сеть/громкость открывать выбор устройства, микшер, яркость, DND", nameof(Theme.CustomQuickSettings));
+            var vpnClients = VpnService.DiscoverClients(T, force: true);
+            var vpnOpts = new List<(string value, string label)> { ("", "Автопоиск (Happ, v2rayTun и др.)") };
+            foreach (var vc in vpnClients) vpnOpts.Add((vc.Id, vc.Name));
+            ComboRow("VPN-клиент в быстрых настройках", "Используется при нажатии на плитку VPN (ЛКМ — переключить, ПКМ — выбор и открытие окна)", nameof(Theme.SelectedVpnPath), true, vpnOpts.ToArray());
+            ActionRow("Добавить свой VPN (.exe)", "Выберите программу вручную, если её нет в автопоиске", "Выбрать .exe...", () =>
+            {
+                var dlg = new OpenFileDialog { Filter = "Программы (*.exe)|*.exe", Title = "Выберите VPN-клиент" };
+                if (dlg.ShowDialog(this) != true) return;
+                T.CustomVpnApps ??= new List<string>();
+                if (!T.CustomVpnApps.Contains(dlg.FileName, StringComparer.OrdinalIgnoreCase))
+                    T.CustomVpnApps.Add(dlg.FileName);
+                T.SelectedVpnPath = dlg.FileName;
+                Changed();
+                Reload();
+            });
             Toggle(Lang.Get("El_Desktop"), null, nameof(Theme.ShowDesktopButton));
             Toggle(Lang.Get("El_Toggle"), Lang.Get("El_ToggleDesc"), nameof(Theme.ShowToggleButton));
         }
@@ -296,6 +323,8 @@ namespace CustomTaskbar
 
             Header(Lang.Get("Beh_BarHeader"));
             Toggle(Lang.Get("Beh_HideFullscreen"), Lang.Get("Beh_HideFullscreenDesc"), nameof(Theme.HideOnFullscreen));
+            Toggle("Игровой режим (экономия ресурсов)", "Снижать частоту опроса TelemetryService и WindowTracker в полноэкранном режиме", nameof(Theme.GameModeThrottle));
+            Toggle("Горячие клавиши Win + 1..9", "Переключение и запуск закреплённых приложений с клавиатуры", nameof(Theme.WinNumberShortcuts));
             Toggle(Lang.Get("Beh_AutoHide"), Lang.Get("Beh_AutoHideDesc"), nameof(Theme.AutoHide));
             Toggle(Lang.Get("Beh_AutoStart"), null, nameof(Theme.AutoStart));
 
@@ -305,6 +334,7 @@ namespace CustomTaskbar
                 ("All", Lang.Get("Beh_MultiAppsAll")),
                 ("MainAndWindow", Lang.Get("Beh_MultiAppsMainAndWin")),
                 ("WindowOnly", Lang.Get("Beh_MultiAppsWinOnly")));
+            MonitorOverridesUi();
 
             Header(Lang.Get("Lang_Header"));
             LanguageRow();
@@ -337,6 +367,10 @@ namespace CustomTaskbar
             Toggle(Lang.Get("Wid_Media"), Lang.Get("Wid_MediaDesc"), nameof(Theme.WidgetMedia));
             Toggle(Lang.Get("Wid_Stats"), Lang.Get("Wid_StatsDesc"), nameof(Theme.WidgetStats));
             Toggle(Lang.Get("Wid_Net"), Lang.Get("Wid_NetDesc"), nameof(Theme.WidgetNetSpeed));
+            Toggle("Виджет погоды на панели", "Краткая температура и иконка погоды (клик открывает прогноз и календарь)", nameof(Theme.WidgetWeather));
+            TextRow("Город для погоды", "Оставьте пустым для автоопределения по IP", nameof(Theme.WeatherCity));
+            Toggle("Таймер фокуса (Pomodoro)", "Компактный таймер 25/5 прямо на панели (ЛКМ — старт/пауза, ПКМ — меню)", nameof(Theme.WidgetPomodoro));
+            Toggle("Переключатель профилей (Workspaces)", "Показывать активный профиль рабочего пространства на панели", nameof(Theme.WidgetWorkspace));
         }
 
         private static string CustomThemesFile => System.IO.Path.Combine(Theme.Folder, "user_themes.json");
@@ -625,6 +659,28 @@ namespace CustomTaskbar
                 badgeIcon: "↕",
                 onClick: () => ApplyPresetByName("Компактная")));
 
+            wrap.Children.Add(CreateThemeCard(
+                "macOS Dock",
+                "Плавающий док по центру с увеличением значков при наведении",
+                bg: "#B81E1E22",
+                border: "#55FFFFFF",
+                radius: 22,
+                accentBottom: "#FF0A84FF",
+                badgeIcon: "",
+                onClick: () => ApplyPresetByName("macOS Dock"),
+                isIsland: true));
+
+            wrap.Children.Add(CreateThemeCard(
+                "Polybar / Waybar",
+                "Минималистичная компактная панель для статусных виджетов",
+                bg: "#F0111216",
+                border: "#4498E024",
+                radius: 10,
+                accentBottom: "#FF98E024",
+                badgeIcon: "⌨",
+                onClick: () => ApplyPresetByName("Polybar / Waybar"),
+                isIsland: true));
+
             PagePanel.Children.Add(wrap);
         }
 
@@ -650,6 +706,9 @@ namespace CustomTaskbar
             ActionRow(Lang.Get("Data_Import"), Lang.Get("Data_ImportDesc"), Lang.Get("Common_OpenEllipsis"), ImportTheme);
             ActionRow(Lang.Get("Data_Folder"), Theme.Folder, Lang.Get("Common_OpenFolder"),
                 () => Process.Start(new ProcessStartInfo(Theme.Folder) { UseShellExecute = true }));
+
+            Header(Lang.Get("Upd_Header"));
+            UpdateRow();
         }
 
         private void ApplyPresetByName(string name)
@@ -888,6 +947,22 @@ namespace CustomTaskbar
             ("Компактная", t =>
             {
                 t.Height = 36; t.IconSize = 18; t.ButtonWidth = 36; t.FloatingMargin = 0; t.CornerRadius = 0;
+            }),
+            ("macOS Dock", t =>
+            {
+                t.BackgroundMode = "Acrylic"; t.Background = "#AA1E1E22"; t.FloatingMargin = 10; t.CornerRadius = 22;
+                t.Height = 58; t.IconSize = 30; t.ButtonWidth = 52; t.Alignment = "Center"; t.ButtonStyle = "Island";
+                t.ShowTitles = false; t.DockMagnification = true; t.DockScale = 1.45;
+                t.UseSystemAccent = false; t.Accent = "#FF0A84FF"; t.BorderColor = "#44FFFFFF";
+                t.ShowDesktopButton = false;
+            }),
+            ("Polybar / Waybar", t =>
+            {
+                t.BackgroundMode = "Solid"; t.Background = "#F0111216"; t.FloatingMargin = 8; t.CornerRadius = 10;
+                t.Height = 36; t.IconSize = 18; t.ButtonWidth = 36; t.Alignment = "Left"; t.ButtonStyle = "Island";
+                t.UseSystemAccent = false; t.Accent = "#FF98E024"; t.BorderColor = "#4498E024";
+                t.Foreground = "#FFEAEAEA"; t.WidgetStats = true; t.WidgetNetSpeed = true; t.WidgetWeather = true;
+                t.ShowDate = false; t.ShowDesktopButton = false;
             }),
         };
 
@@ -1147,11 +1222,359 @@ namespace CustomTaskbar
             Card(title, desc, row);
         }
 
+        private void TextRow(string title, string desc, string prop)
+        {
+            var p = Prop(prop);
+            var tb = new TextBox
+            {
+                Text = p.GetValue(T) as string ?? "",
+                Width = 220,
+                Height = 30,
+                Padding = new Thickness(8, 4, 8, 4),
+                Foreground = (Brush)Resources["TextBrush"],
+                Background = (Brush)Resources["ControlBrush"],
+                BorderBrush = (Brush)Resources["LineBrush"],
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            tb.TextChanged += (_, _) => { p.SetValue(T, tb.Text); Changed(); };
+            Card(title, desc, tb);
+        }
+
+        private string _selectedMonDevice;
+
+        private void MonitorOverridesUi()
+        {
+            var screens = System.Windows.Forms.Screen.AllScreens;
+            if (screens == null || screens.Length == 0) return;
+            _selectedMonDevice ??= screens[0].DeviceName;
+
+            var combo = new ComboBox { Style = (Style)Resources["Win11Combo"], MinWidth = 240 };
+            int sel = 0;
+            for (int i = 0; i < screens.Length; i++)
+            {
+                string label = $"{screens[i].DeviceName} ({screens[i].Bounds.Width}x{screens[i].Bounds.Height})" + (screens[i].Primary ? " [Главный]" : "");
+                combo.Items.Add(new ComboBoxItem { Content = label, Tag = screens[i].DeviceName });
+                if (string.Equals(screens[i].DeviceName, _selectedMonDevice, StringComparison.OrdinalIgnoreCase)) sel = i;
+            }
+            combo.SelectedIndex = sel;
+            combo.SelectionChanged += (_, _) =>
+            {
+                if (combo.SelectedItem is ComboBoxItem ci && ci.Tag is string dev)
+                {
+                    _selectedMonDevice = dev;
+                    ShowPage(_page);
+                }
+            };
+            Card("Индивидуальный монитор", "Выберите дисплей для переопределения параметров", combo, T.ShowOnAllDisplays);
+
+            T.MonitorConfigs ??= new();
+            T.MonitorConfigs.TryGetValue(_selectedMonDevice, out var mc);
+
+            MonitorConfig EnsureMc()
+            {
+                if (!T.MonitorConfigs.TryGetValue(_selectedMonDevice, out var c) || c == null)
+                    T.MonitorConfigs[_selectedMonDevice] = c = new MonitorConfig();
+                return c;
+            }
+
+            // Переопределение высоты
+            var hSlider = new Slider { Minimum = 32, Maximum = 80, Value = mc?.Height ?? T.Height, Width = 180, IsSnapToTickEnabled = true, TickFrequency = 1 };
+            var hLbl = new TextBlock { Text = $"{(int)hSlider.Value}px", Width = 44, VerticalAlignment = VerticalAlignment.Center, Foreground = (Brush)Resources["Text2Brush"] };
+            hSlider.ValueChanged += (_, e) => { EnsureMc().Height = (int)e.NewValue; hLbl.Text = $"{(int)e.NewValue}px"; Changed(); };
+            var hRow = new StackPanel { Orientation = Orientation.Horizontal };
+            hRow.Children.Add(hLbl); hRow.Children.Add(hSlider);
+            Card($"Высота на {_selectedMonDevice}", "Переопределить высоту панели для выбранного экрана", hRow, T.ShowOnAllDisplays);
+
+            var trayCb = new CheckBox { Style = (Style)Resources["ToggleSwitch"], IsChecked = mc?.ShowTray ?? T.ShowTray };
+            trayCb.Click += (_, _) => { EnsureMc().ShowTray = trayCb.IsChecked == true; Changed(); };
+            Card($"Трей на {_selectedMonDevice}", null, trayCb, T.ShowOnAllDisplays);
+
+            var autoCb = new CheckBox { Style = (Style)Resources["ToggleSwitch"], IsChecked = mc?.AutoHide ?? T.AutoHide };
+            autoCb.Click += (_, _) => { EnsureMc().AutoHide = autoCb.IsChecked == true; Changed(); };
+            Card($"Автоскрытие на {_selectedMonDevice}", null, autoCb, T.ShowOnAllDisplays);
+
+            ActionRow($"Сбросить настройки {_selectedMonDevice}", null, "Сбросить", () =>
+            {
+                T.MonitorConfigs.Remove(_selectedMonDevice);
+                Changed(rebuild: true);
+            });
+        }
+
+        // ================= Layout Drag & Drop Editor =================
+
+        private static readonly (string id, string label)[] LayoutModules =
+        {
+            ("Apps",      "🪟 Пуск и окна"),
+            ("Media",     "🎵 Медиаплеер"),
+            ("Stats",     "📊 ЦП и ОЗУ"),
+            ("Net",       "🌐 Сеть (скорость)"),
+            ("Weather",   "☀ Погода"),
+            ("Pomodoro",  "🍅 Таймер Pomodoro"),
+            ("Workspace", "📁 Профили (Workspaces)"),
+            ("Plugins",   "🔌 Плагины"),
+            ("Tray",      "📌 Трей и язык"),
+            ("Quick",     "🔊 Сеть / Звук / Батарея"),
+            ("Clock",     "🕒 Часы и уведомления"),
+        };
+
+        private void PageLayout()
+        {
+            Header("Редактор раскладки зон (Drag & Drop)");
+            PagePanel.Children.Add(new TextBlock
+            {
+                Text = "Перетаскивайте блоки мышью между зонами (Левая, Центр, Правая) или вверх/вниз для смены порядка на панели.",
+                Foreground = (Brush)Resources["Text2Brush"],
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 12)
+            });
+
+            T.ZoneLeft ??= new() { "Apps" };
+            T.ZoneCenter ??= new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Plugins" };
+            T.ZoneRight ??= new() { "Tray", "Quick", "Clock" };
+
+            var cols = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 12) };
+            cols.Children.Add(BuildZoneColumn("Левая зона", T.ZoneLeft));
+            cols.Children.Add(BuildZoneColumn("Центр", T.ZoneCenter));
+            cols.Children.Add(BuildZoneColumn("Правая зона", T.ZoneRight));
+            PagePanel.Children.Add(cols);
+
+            ActionRow("Сбросить раскладку", "Вернуть расположение блоков по умолчанию", "Сбросить", () =>
+            {
+                T.ZoneLeft = new() { "Apps" };
+                T.ZoneCenter = new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Plugins" };
+                T.ZoneRight = new() { "Tray", "Quick", "Clock" };
+                Changed(rebuild: true);
+            });
+        }
+
+        private Border BuildZoneColumn(string title, List<string> zoneList)
+        {
+            var listPanel = new StackPanel { MinHeight = 240, Background = Brushes.Transparent };
+            listPanel.AllowDrop = true;
+            listPanel.Drop += (_, e) =>
+            {
+                if (e.Data.GetDataPresent("CustomTaskbarModule") && e.Data.GetData("CustomTaskbarModule") is string modId)
+                {
+                    RemoveModuleFromAllZones(modId);
+                    zoneList.Add(modId);
+                    Changed(rebuild: true);
+                }
+            };
+
+            foreach (var id in zoneList.ToList())
+            {
+                string label = LayoutModules.FirstOrDefault(m => m.id == id).label ?? id;
+                var chip = new Border
+                {
+                    Background = (Brush)Resources["ControlBrush"],
+                    BorderBrush = (Brush)Resources["LineBrush"],
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(10, 8, 10, 8),
+                    Margin = new Thickness(0, 0, 0, 6),
+                    Cursor = System.Windows.Input.Cursors.SizeAll,
+                    AllowDrop = true,
+                    Child = new TextBlock { Text = label, Foreground = (Brush)Resources["TextBrush"], FontSize = 12 }
+                };
+                Point dragStart = default;
+                string mod = id;
+                chip.PreviewMouseLeftButtonDown += (_, e) => dragStart = e.GetPosition(chip);
+                chip.MouseMove += (_, e) =>
+                {
+                    if (e.LeftButton != System.Windows.Input.MouseButtonState.Pressed) return;
+                    Point cur = e.GetPosition(chip);
+                    if (Math.Abs(cur.X - dragStart.X) < 5 && Math.Abs(cur.Y - dragStart.Y) < 5) return;
+                    DragDrop.DoDragDrop(chip, new DataObject("CustomTaskbarModule", mod), DragDropEffects.Move);
+                };
+                chip.Drop += (_, e) =>
+                {
+                    e.Handled = true;
+                    if (e.Data.GetDataPresent("CustomTaskbarModule") && e.Data.GetData("CustomTaskbarModule") is string moved && moved != mod)
+                    {
+                        RemoveModuleFromAllZones(moved);
+                        int at = zoneList.IndexOf(mod);
+                        if (at >= 0) zoneList.Insert(at, moved); else zoneList.Add(moved);
+                        Changed(rebuild: true);
+                    }
+                };
+                listPanel.Children.Add(chip);
+            }
+
+            var outer = new StackPanel();
+            outer.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8), Foreground = (Brush)Resources["TextBrush"] });
+            outer.Children.Add(listPanel);
+
+            return new Border
+            {
+                Background = (Brush)Resources["CardBrush"],
+                BorderBrush = (Brush)Resources["LineBrush"],
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12),
+                Margin = new Thickness(4),
+                Child = outer
+            };
+        }
+
+        private void RemoveModuleFromAllZones(string id)
+        {
+            T.ZoneLeft?.RemoveAll(x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase));
+            T.ZoneCenter?.RemoveAll(x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase));
+            T.ZoneRight?.RemoveAll(x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase));
+        }
+
+        // ================= Workspaces & Plugins =================
+
+        private void PagePlugins()
+        {
+            Header("Профили (Workspaces)");
+            T.Workspaces ??= new();
+            if (T.Workspaces.Count == 0)
+            {
+                T.Workspaces.Add(new WorkspaceProfile { Name = "Default", Pinned = new(T.Pinned ?? new()) });
+                T.Workspaces.Add(new WorkspaceProfile { Name = "Работа", Pinned = new(T.Pinned ?? new()) });
+                T.Workspaces.Add(new WorkspaceProfile { Name = "Игры", Pinned = new() });
+                T.Workspaces.Add(new WorkspaceProfile { Name = "Монтаж", Pinned = new(T.Pinned ?? new()) });
+            }
+
+            var wsWrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
+            foreach (var ws in T.Workspaces)
+            {
+                bool active = string.Equals(ws.Name, T.ActiveWorkspace, StringComparison.OrdinalIgnoreCase);
+                string wsName = ws.Name;
+                var b = new Button
+                {
+                    Content = (active ? "✓ " : "") + wsName + $" ({ws.Pinned?.Count ?? 0})",
+                    Style = (Style)Resources["Btn"],
+                    Margin = new Thickness(0, 0, 8, 6),
+                    BorderBrush = active ? (Brush)Resources["AccentBrush"] : (Brush)Resources["LineBrush"]
+                };
+                b.Click += (_, _) =>
+                {
+                    var cur = T.Workspaces.FirstOrDefault(x => string.Equals(x.Name, T.ActiveWorkspace, StringComparison.OrdinalIgnoreCase));
+                    if (cur != null) cur.Pinned = new(T.Pinned ?? new());
+                    T.ActiveWorkspace = ws.Name;
+                    T.Pinned = new(ws.Pinned ?? new());
+                    _owner.ApplySettings(pinnedChanged: true);
+                    ShowPage(_page);
+                };
+                wsWrap.Children.Add(b);
+            }
+            PagePanel.Children.Add(wsWrap);
+
+            ActionRow("Сохранить текущие пины в активный профиль", $"Текущий профиль: {T.ActiveWorkspace}", "Сохранить", () =>
+            {
+                var cur = T.Workspaces.FirstOrDefault(x => string.Equals(x.Name, T.ActiveWorkspace, StringComparison.OrdinalIgnoreCase));
+                if (cur != null) cur.Pinned = new(T.Pinned ?? new());
+                T.Save();
+                ShowPage(_page);
+            });
+
+            Header("Плагинная система (plugins/)");
+            ActionRow("Папка плагинов (C# скрипты и .dll)", PluginHost.PluginsFolder, "Открыть папку", () =>
+            {
+                System.IO.Directory.CreateDirectory(PluginHost.PluginsFolder);
+                Process.Start(new ProcessStartInfo(PluginHost.PluginsFolder) { UseShellExecute = true });
+            });
+            ActionRow("Перезагрузить плагины",
+                PluginHost.LoadedNames.Count > 0 ? "Загружено: " + string.Join(", ", PluginHost.LoadedNames) : "Поместите .cs или .dll в папку plugins/ (пример HelloWidget.cs.example внутри)",
+                "Перезагрузить", () =>
+                {
+                    TaskbarHost.ReloadPlugins();
+                    ShowPage(_page);
+                });
+
+            if (PluginHost.Errors.Count > 0)
+            {
+                PagePanel.Children.Add(new TextBlock
+                {
+                    Text = "Ошибки плагинов:\n" + string.Join("\n", PluginHost.Errors),
+                    Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0x7A, 0x7A)),
+                    FontSize = 12,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(4, 6, 4, 0)
+                });
+            }
+        }
+
         private void ActionRow(string title, string desc, string button, Action action)
         {
             var b = new Button { Content = button, Style = (Style)Resources["Btn"] };
             b.Click += (_, _) => action();
             Card(title, desc, b);
+        }
+
+        private void UpdateRow()
+        {
+            var status = new TextBlock
+            {
+                Text = Updater.CurrentVersionTag,
+                Foreground = (Brush)Resources["Text2Brush"],
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 0)
+            };
+            var checkBtn = new Button
+            {
+                Content = Lang.Get("Upd_Check"),
+                Style = (Style)Resources["Btn"],
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var toggle = new CheckBox
+            {
+                Style = (Style)Resources["ToggleSwitch"],
+                IsChecked = T.AutoUpdate,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(12, 0, 0, 0)
+            };
+            toggle.Click += (_, _) => { T.AutoUpdate = toggle.IsChecked == true; Changed(); };
+
+            UpdateCheckResult pending = null;
+            checkBtn.Click += async (_, _) =>
+            {
+                checkBtn.IsEnabled = false;
+                try
+                {
+                    if (pending is { UpdateAvailable: true, DownloadUrl: not null } info)
+                    {
+                        status.Text = Lang.Get("Upd_Downloading");
+                        bool ok = await Updater.DownloadAndInstallAsync(info.DownloadUrl);
+                        if (!ok)
+                        {
+                            status.Text = Lang.Get("Upd_Error");
+                            checkBtn.IsEnabled = true;
+                        }
+                        return;
+                    }
+
+                    status.Text = Lang.Get("Upd_Checking");
+                    var res = await Updater.CheckAsync();
+                    if (!res.Success)
+                    {
+                        status.Text = $"{Lang.Get("Upd_Error")} ({res.Error})";
+                    }
+                    else if (res.UpdateAvailable)
+                    {
+                        pending = res;
+                        status.Text = string.Format(Lang.Get("Upd_Available"), res.LatestTag);
+                        checkBtn.Content = string.Format(Lang.Get("Upd_InstallBtn"), res.LatestTag);
+                    }
+                    else
+                    {
+                        status.Text = string.Format(Lang.Get("Upd_UpToDate"), Updater.CurrentVersionTag);
+                    }
+                }
+                finally
+                {
+                    checkBtn.IsEnabled = true;
+                }
+            };
+
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(status);
+            row.Children.Add(checkBtn);
+            row.Children.Add(toggle);
+            Card(Lang.Get("Beh_AutoUpdate"), Lang.Get("Beh_AutoUpdateDesc"), row);
         }
     }
 }

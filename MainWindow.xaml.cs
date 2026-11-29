@@ -35,7 +35,14 @@ namespace CustomTaskbar
         private static SettingsWindow _settings; // one for the whole app
         private bool _usingSystem, _fullscreenHidden;
         internal bool IsPrimary { get; private set; }
+        internal bool IsFullscreenHidden => _fullscreenHidden;
         internal bool QuietClose { get; set; }
+        private CalendarWeatherWindow _calendarPopup;
+        private QuickTogglesWindow _quickPopup;
+        private System.Collections.Generic.List<(ITaskbarPlugin plugin, FrameworkElement ui)> _plugins = new();
+        private PluginContext _pluginCtx;
+        private string _lastPomodoroText, _lastWeatherShort, _lastWorkspaceText;
+        private int _lastNotifCount = -1;
         internal string DeviceName => _device;
         internal System.Drawing.Rectangle MonitorBounds => _screen?.Bounds ?? System.Drawing.Rectangle.Empty;
         private Native.RECT _barRect;      // our bar, screen px
@@ -99,6 +106,8 @@ namespace CustomTaskbar
             CloseQuietly(_start);
             CloseQuietly(_preview);
             CloseQuietly(_peek);
+            CloseQuietly(_calendarPopup);
+            CloseQuietly(_quickPopup);
             ReleaseHotkey();
             WindowTracker.Ignored.Remove(_hwnd);
             TaskbarHost.NotifyClosed(this);
@@ -177,7 +186,13 @@ namespace CustomTaskbar
                 UpdateStatusIcons();
                 RefreshTray();
             };
-            _widgetTimer.Tick += (_, _) => UpdateWidgets();
+            _widgetTimer.Tick += (_, _) =>
+            {
+                if (IsPrimary) PomodoroService.Step();
+                UpdateWidgets();
+                TickPlugins();
+            };
+            LoadPluginsUi();
             _autoHideTimer.Tick += (_, _) => AutoHideStep();
             _desktopPeekTimer.Tick += (_, _) => { _desktopPeekTimer.Stop(); PeekDesktop(true); };
             UpdateClock(); UpdateLanguage(); UpdateStatusIcons(); UpdateWidgets();
@@ -222,10 +237,15 @@ namespace CustomTaskbar
             if (IsPrimary) { _saveTimer.Stop(); _saveTimer.Start(); }
         }
 
+        private MonitorConfig MonCfg() =>
+            _theme?.MonitorConfigs != null && _device != null && _theme.MonitorConfigs.TryGetValue(_device, out var mc) ? mc : null;
+
         private void SyncBarItems()
         {
             if (_closed || _tracker == null) return;
-            _tracker.SyncMonitorItems(_barItems, _barItemCache, _device, IsPrimary, _theme.MultiMonitorAppsMode);
+            string mode = MonCfg()?.AppsMode;
+            if (string.IsNullOrEmpty(mode)) mode = _theme.MultiMonitorAppsMode;
+            _tracker.SyncMonitorItems(_barItems, _barItemCache, _device, IsPrimary, mode);
         }
 
         public Theme CurrentTheme => _theme;
@@ -240,11 +260,17 @@ namespace CustomTaskbar
         private void ApplyTheme()
         {
             var t = _theme;
+            var mc = MonCfg();
+            double effHeight = mc?.Height ?? t.Height;
+            bool effTray = mc?.ShowTray ?? t.ShowTray;
+            bool effWidgets = mc?.ShowWidgets ?? t.ShowWidgets;
+
             var fg = C(t.Foreground);
             string accent = t.UseSystemAccent ? Theme.SystemIndicator(t.LightTheme) : t.Accent;
+            var accentBrush = new SolidColorBrush(C(accent));
             Resources["Fg"] = new SolidColorBrush(fg);
             Resources["Fg2"] = new SolidColorBrush(Color.FromArgb(0xB3, fg.R, fg.G, fg.B));
-            Resources["AccentBrush"] = new SolidColorBrush(C(accent));
+            Resources["AccentBrush"] = accentBrush;
             Resources["HoverBrush"] = new SolidColorBrush(C(t.HoverBackground));
             Resources["ActiveBrush"] = new SolidColorBrush(C(t.ActiveBackground));
             Resources["IconSize"] = t.IconSize;
@@ -254,7 +280,7 @@ namespace CustomTaskbar
             Resources["RunningTips"] = !t.Previews;
             bool island = t.ButtonStyle == "Island";
             bool classic = t.ButtonStyle == "Classic";
-            double pill = Math.Max(10, Math.Min(22, t.Height / 2.0 - 4));
+            double pill = Math.Max(10, Math.Min(22, effHeight / 2.0 - 4));
             Resources["ButtonCorner"] = new CornerRadius(classic ? 0 : island ? pill : 4);
             Resources["TrayCorner"] = new CornerRadius(classic ? 0 : island ? 14 : 4);
             Resources["ButtonInset"] = classic ? new Thickness(0) : island ? new Thickness(3, 6, 3, 6) : new Thickness(0, 4, 0, 4);
@@ -265,55 +291,115 @@ namespace CustomTaskbar
             if (OverflowBorder != null)
                 OverflowBorder.CornerRadius = new CornerRadius(island ? 22 : classic ? 2 : 8);
 
-            // Menus and tooltips (Application-wide so popups get them too).
+            // Menus and tooltips (Application-wide so popups and context menus follow the user's theme).
             var app = Application.Current.Resources;
             bool light = t.LightTheme;
-            app["MenuBg"] = new SolidColorBrush(light ? Color.FromRgb(0xF9, 0xF9, 0xF9) : Color.FromRgb(0x2C, 0x2C, 0x2C));
-            app["MenuFg"] = new SolidColorBrush(light ? Color.FromRgb(0x1A, 0x1A, 0x1A) : Colors.White);
-            app["MenuFg2"] = new SolidColorBrush(light ? Color.FromRgb(0x5C, 0x5C, 0x5C) : Color.FromRgb(0xC5, 0xC5, 0xC5));
-            app["MenuHover"] = new SolidColorBrush(light ? Color.FromArgb(0x0A, 0, 0, 0) : Color.FromArgb(0x0F, 0xFF, 0xFF, 0xFF));
-            app["MenuBorder"] = new SolidColorBrush(light ? Color.FromArgb(0x1A, 0, 0, 0) : Color.FromArgb(0x66, 0, 0, 0));
-            app["MenuLine"] = new SolidColorBrush(light ? Color.FromArgb(0x14, 0, 0, 0) : Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF));
+            bool customBg = !string.Equals(t.BackgroundMode, "Auto", StringComparison.OrdinalIgnoreCase);
+            var barBg = C(t.Background);
+            var menuBgColor = customBg
+                ? Color.FromRgb(barBg.R, barBg.G, barBg.B)
+                : (light ? Color.FromRgb(0xF9, 0xF9, 0xF9) : Color.FromRgb(0x2C, 0x2C, 0x2C));
+            app["MenuBg"] = new SolidColorBrush(menuBgColor);
+            app["MenuFg"] = new SolidColorBrush(fg);
+            app["MenuFg2"] = new SolidColorBrush(Color.FromArgb(0xB8, fg.R, fg.G, fg.B));
+            app["MenuHover"] = new SolidColorBrush(C(t.HoverBackground));
+            app["MenuBorder"] = new SolidColorBrush(Surface.ThemeBorder(t, minAlpha: 0x44));
+            app["MenuLine"] = new SolidColorBrush(Color.FromArgb(0x1F, fg.R, fg.G, fg.B));
 
             FontSize = t.FontSize;
             try { FontFamily = new FontFamily(t.FontFamily); } catch { }
 
-            WidgetsButton.Visibility = Vis(t.ShowWidgets);
+            WidgetsButton.Visibility = Vis(effWidgets);
             SearchButton.Visibility = Vis(t.ShowSearch);
             TaskViewButton.Visibility = Vis(t.ShowTaskView);
             LangButton.Visibility = Vis(t.ShowLanguage);
-            PinnedTray.Visibility = Vis(t.ShowTray);
+            PinnedTray.Visibility = Vis(effTray);
             ToggleButton.Visibility = Vis(t.ShowToggleButton);
             ClockButton.Visibility = Vis(t.ShowClock || t.ShowBell);
             ClockText.Visibility = Vis(t.ShowClock);
             DateText.Visibility = Vis(t.ShowClock && t.ShowDate);
-            BellGlyph.Visibility = Vis(t.ShowBell);
-            BellGlyph.Margin = new Thickness(t.ShowClock ? 10 : 0, 0, 0, 0);
+            BellBox.Visibility = Vis(t.ShowBell || t.ShowNotificationCount);
+            BellBox.Margin = new Thickness(t.ShowClock ? 10 : 0, 0, 0, 0);
             ShowDesktopBox.Visibility = Vis(t.ShowDesktopButton);
-            MediaWidgetBox.Visibility = Visibility.Collapsed; // shown when something plays
+            MediaWidgetBox.Visibility = Visibility.Collapsed;
             StatsWidgetBox.Visibility = Vis(t.WidgetStats);
             NetWidgetBox.Visibility = Vis(t.WidgetNetSpeed);
+            WeatherWidgetBox.Visibility = Vis(t.WidgetWeather);
+            PomodoroWidgetBox.Visibility = Vis(t.WidgetPomodoro);
+            WorkspaceWidgetBox.Visibility = Vis(t.WidgetWorkspace);
 
-            // Windows 11 centres the group on the whole bar, not on the free space.
-            bool center = string.Equals(t.Alignment, "center", StringComparison.OrdinalIgnoreCase);
-            MainGroup.HorizontalAlignment = center ? HorizontalAlignment.Center : HorizontalAlignment.Left;
-            Grid.SetColumnSpan(MainGroup, center ? 4 : 1);
-            Panel.SetZIndex(MainGroup, center ? -1 : 0);
-
+            ApplyZoneLayout();
             ApplyBackground();
             UpdateIconSize();
             if (_preview != null)
             {
                 _preview.PeekEnabled = t.PeekOnPreview;
                 _preview.Animations = t.Animations;
+                _preview.PreviewStyle = t.PreviewStyle ?? "Default";
                 if (_peek != null) _peek.Animations = t.Animations;
-                _preview.ApplyColors(!light, new SolidColorBrush(light ? Color.FromRgb(0x1A, 0x1A, 0x1A) : Colors.White));
+                _preview.ApplyTheme(t, accentBrush, new SolidColorBrush(fg));
             }
+            _quickPopup?.ApplyLiveTheme(t);
+            _calendarPopup?.ApplyLiveTheme(t);
             _hoverTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(t.PreviewDelay, 0, 3000) + 1);
             UpdateWinKeyHook();
             ApplyAutoStart(t.AutoStart);
             ApplyLocalization();
             UpdateEventEffect();
+        }
+
+        private void ApplyZoneLayout()
+        {
+            var map = new System.Collections.Generic.Dictionary<string, UIElement>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Apps"] = MainGroup,
+                ["Media"] = MediaWidgetBox,
+                ["Stats"] = StatsWidgetBox,
+                ["Net"] = NetWidgetBox,
+                ["Weather"] = WeatherWidgetBox,
+                ["Pomodoro"] = PomodoroWidgetBox,
+                ["Workspace"] = WorkspaceWidgetBox,
+                ["Plugins"] = PluginsHost,
+                ["Tray"] = TrayBox,
+                ["Quick"] = QuickButton,
+                ["Clock"] = ClockButton
+            };
+
+            foreach (var p in new[] { ZoneLeftPanel, ZoneCenterPanel, ZoneRightPanel })
+                p.Children.Clear();
+
+            var placed = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void PlaceList(System.Collections.Generic.List<string> ids, Panel target)
+            {
+                if (ids == null) return;
+                foreach (var id in ids)
+                {
+                    if (placed.Contains(id) || !map.TryGetValue(id, out var el)) continue;
+                    placed.Add(id);
+                    target.Children.Add(el);
+                }
+            }
+
+            PlaceList(_theme.ZoneLeft, ZoneLeftPanel);
+            PlaceList(_theme.ZoneCenter, ZoneCenterPanel);
+            PlaceList(_theme.ZoneRight, ZoneRightPanel);
+            foreach (var kv in map)
+                if (!placed.Contains(kv.Key)) ZoneCenterPanel.Children.Add(kv.Value);
+
+            bool centerApps = string.Equals(_theme.Alignment, "center", StringComparison.OrdinalIgnoreCase) &&
+                              ZoneLeftPanel.Children.Contains(MainGroup) && ZoneLeftPanel.Children.Count == 1;
+            if (centerApps)
+            {
+                ZoneLeftPanel.HorizontalAlignment = HorizontalAlignment.Center;
+                Grid.SetColumnSpan(ZoneLeftPanel, 3);
+                Panel.SetZIndex(ZoneLeftPanel, -1);
+            }
+            else
+            {
+                ZoneLeftPanel.HorizontalAlignment = HorizontalAlignment.Left;
+                Grid.SetColumnSpan(ZoneLeftPanel, 1);
+                Panel.SetZIndex(ZoneLeftPanel, 0);
+            }
         }
 
         private void ApplyLocalization()
@@ -620,6 +706,37 @@ namespace CustomTaskbar
                 _lastMediaVisible = false;
                 MediaWidgetBox.Visibility = Visibility.Collapsed;
             }
+
+            if (_theme.WidgetWeather)
+            {
+                string ws = string.IsNullOrEmpty(snap.WeatherShort) ? "☀ ..." : snap.WeatherShort;
+                if (_lastWeatherShort != ws) { _lastWeatherShort = ws; WeatherShortText.Text = ws; }
+            }
+            if (_theme.WidgetPomodoro)
+            {
+                string pt = PomodoroService.DisplayText();
+                if (_lastPomodoroText != pt) { _lastPomodoroText = pt; PomodoroText.Text = pt; }
+            }
+            if (_theme.WidgetWorkspace)
+            {
+                string wt = "📁 " + (_theme.ActiveWorkspace ?? "Default");
+                if (_lastWorkspaceText != wt) { _lastWorkspaceText = wt; WorkspaceText.Text = wt; }
+            }
+            if (_theme.ShowNotificationCount)
+            {
+                int cnt = snap.DndActive ? 0 : snap.UnreadNotifications;
+                if (_lastNotifCount != cnt)
+                {
+                    _lastNotifCount = cnt;
+                    NotifBadge.Visibility = cnt > 0 ? Visibility.Visible : Visibility.Collapsed;
+                    if (cnt > 0) NotifCountText.Text = cnt > 99 ? "99+" : cnt.ToString();
+                }
+            }
+            else if (_lastNotifCount != 0)
+            {
+                _lastNotifCount = 0;
+                NotifBadge.Visibility = Visibility.Collapsed;
+            }
         }
 
         private void MediaPrev_Click(object sender, RoutedEventArgs e) => TelemetryService.Media.Previous();
@@ -642,11 +759,17 @@ namespace CustomTaskbar
             if (_hwnd == IntPtr.Zero || _closed) return;
             RefreshScreen();
             var bounds = _screen.Bounds;
+            var mc = MonCfg();
             // DPI of the target monitor, not of wherever the window currently is.
             _scale = Native.DpiScaleAt(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
             if (_scale <= 0) _scale = 1;
-            int h = (int)Math.Round(_theme.Height * _scale);
-            int m = (int)Math.Round(_theme.FloatingMargin * _scale);
+            int effH = mc?.Height ?? (int)_theme.Height;
+            int effM = mc?.FloatingMargin ?? (int)_theme.FloatingMargin;
+            int effR = mc?.CornerRadius ?? (int)_theme.CornerRadius;
+            bool effAutoHide = mc?.AutoHide ?? _theme.AutoHide;
+
+            int h = (int)Math.Round(effH * _scale);
+            int m = (int)Math.Round(effM * _scale);
 
             _barRect = new Native.RECT
             {
@@ -661,22 +784,22 @@ namespace CustomTaskbar
                 Left = bounds.Left,
                 Top = bounds.Top,
                 Right = bounds.Right,
-                Bottom = _theme.AutoHide ? bounds.Bottom : bounds.Bottom - h - m * 2
+                Bottom = effAutoHide ? bounds.Bottom : bounds.Bottom - h - m * 2
             };
 
-            int top = _theme.AutoHide && !_autoShown ? bounds.Bottom - (int)(2 * _scale) : _barRect.Top;
+            int top = effAutoHide && !_autoShown ? bounds.Bottom - (int)(2 * _scale) : _barRect.Top;
             uint flags = Native.SWP_NOACTIVATE | (_fullscreenHidden ? 0 : Native.SWP_SHOWWINDOW);
             // Twice: moving to a monitor with another DPI makes WPF resize the window after the first call.
             for (int pass = 0; pass < 2; pass++)
                 Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, _barRect.Left, top, _barRect.Right - _barRect.Left, h, flags);
 
-            int radius = (int)Math.Round(_theme.CornerRadius * _scale);
+            int radius = (int)Math.Round(effR * _scale);
             var shape = (_barRect.Right - _barRect.Left, h, radius);
             if (shape != _lastShape) { Backdrop.RoundRegion(_hwnd, shape.Item1, h, radius); _lastShape = shape; }
             if (debounceWorkArea) { _workAreaTimer.Stop(); _workAreaTimer.Start(); }
             else { _workAreaTimer.Stop(); EnsureWorkArea(); }
 
-            if (_theme.AutoHide)
+            if (effAutoHide)
             {
                 if (!_autoHideTimer.IsEnabled) _autoY = _barRect.Top;
                 _autoHideTimer.Start();
@@ -714,7 +837,8 @@ namespace CustomTaskbar
         private void KeepOnTop()
         {
             if (_hwnd == IntPtr.Zero || _closed) return;
-            if ((_start?.IsVisible ?? false) || (_preview?.IsVisible ?? false) || OverflowPopup.IsOpen || (BarMenu?.IsOpen ?? false))
+            if ((_start?.IsVisible ?? false) || (_preview?.IsVisible ?? false) || OverflowPopup.IsOpen
+                || (BarMenu?.IsOpen ?? false) || (_quickPopup?.IsVisible ?? false) || (_calendarPopup?.IsVisible ?? false))
                 return;
 
             const long WS_EX_TOPMOST = 0x8;
@@ -736,12 +860,15 @@ namespace CustomTaskbar
 
         private void AutoHideStep()
         {
-            if (!_theme.AutoHide || _usingSystem || _fullscreenHidden) return;
+            bool effAutoHide = MonCfg()?.AutoHide ?? _theme.AutoHide;
+            if (!effAutoHide || _usingSystem || _fullscreenHidden) return;
             Native.GetCursorPos(out var p);
             var bounds = _screen.Bounds;
             bool onThis = p.X >= bounds.Left && p.X < bounds.Right && p.Y >= bounds.Top && p.Y < bounds.Bottom;
             bool overBar = onThis && p.Y >= _barRect.Top - 4 && p.X >= _barRect.Left && p.X <= _barRect.Right;
-            bool busy = OverflowPopup.IsOpen || (_preview?.IsVisible ?? false) || (BarMenu?.IsOpen ?? false) || (_start?.IsVisible ?? false);
+            bool hasPopupAbove = (_preview?.IsVisible ?? false) || (_start?.IsVisible ?? false)
+                || (_quickPopup?.IsVisible ?? false) || (_calendarPopup?.IsVisible ?? false);
+            bool busy = OverflowPopup.IsOpen || (BarMenu?.IsOpen ?? false) || hasPopupAbove;
             int triggerH = Math.Max(2, (int)Math.Ceiling(2 * _scale));
             bool wasShown = _autoShown;
             bool want = (onThis && p.Y >= bounds.Bottom - triggerH) || (_autoShown && overBar) || busy;
@@ -749,13 +876,16 @@ namespace CustomTaskbar
 
             int shownY = _barRect.Top, hiddenY = bounds.Bottom - Math.Max(2, (int)Math.Round(2 * _scale));
             if (_autoY < 0) _autoY = wasShown ? shownY : hiddenY;
+            const uint SWP_NOZORDER = 0x4;
+            IntPtr zInsert = hasPopupAbove ? IntPtr.Zero : Native.HWND_TOPMOST;
+            uint zFlag = hasPopupAbove ? SWP_NOZORDER : 0;
             if (!wasShown && want)
-                Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, _barRect.Left, (int)_autoY, 0, 0, 0x1 | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+                Native.SetWindowPos(_hwnd, zInsert, _barRect.Left, (int)_autoY, 0, 0, 0x1 | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW | zFlag);
             double target = want ? shownY : hiddenY;
             if (Math.Abs(_autoY - target) < 1) return;
             _autoY += (target - _autoY) * (_theme.Animations ? 0.35 : 1);
             if (Math.Abs(_autoY - target) < 1) _autoY = target;
-            Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, _barRect.Left, (int)_autoY, 0, 0, 0x1 | Native.SWP_NOACTIVATE);
+            Native.SetWindowPos(_hwnd, zInsert, _barRect.Left, (int)_autoY, 0, 0, 0x1 | Native.SWP_NOACTIVATE | zFlag);
         }
 
         // ---- full-screen apps (video, games): get out of the way like Windows does ----
@@ -814,10 +944,17 @@ namespace CustomTaskbar
             else
             {
                 Native.ShowWindow(_hwnd, Native.SW_SHOWNA);
-                if (_theme.AutoHide) { _autoShown = false; _autoY = -1; PositionBar(); }
+                if (MonCfg()?.AutoHide ?? _theme.AutoHide) { _autoShown = false; _autoY = -1; PositionBar(); }
                 KeepOnTop();
                 UpdateEventEffect();
             }
+            TaskbarHost.UpdateGameMode();
+        }
+
+        internal void SetGameModeThrottle(bool throttle)
+        {
+            var wanted = TimeSpan.FromMilliseconds(throttle ? 1000 : 300);
+            if (_fastTimer.Interval != wanted) _fastTimer.Interval = wanted;
         }
 
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -984,8 +1121,173 @@ namespace CustomTaskbar
         private void Widgets_Click(object sender, RoutedEventArgs e) => Native.WinKey(0x57);      // Win+W
         private void TaskView_Click(object sender, RoutedEventArgs e) => Native.WinKey(0x09);     // Win+Tab
         private void Language_Click(object sender, RoutedEventArgs e) => Native.WinKey(0x20);     // Win+Space
-        private void QuickSettings_Click(object sender, RoutedEventArgs e) => Native.WinKey(0x41); // Win+A
-        private void Clock_Click(object sender, RoutedEventArgs e) => Native.WinKey(0x4E);        // Win+N
+        private Rect? ElementScreenRect(object sender)
+        {
+            if (sender is not FrameworkElement fe || fe.ActualWidth <= 0 || fe.ActualHeight <= 0) return null;
+            try
+            {
+                var tl = fe.PointToScreen(new Point(0, 0));
+                var br = fe.PointToScreen(new Point(fe.ActualWidth, fe.ActualHeight));
+                return new Rect(tl, br);
+            }
+            catch { return null; }
+        }
+
+        private Native.RECT PopupBarAnchor()
+        {
+            Native.GetWindowRect(_hwnd, out var r);
+            bool effAutoHide = MonCfg()?.AutoHide ?? _theme.AutoHide;
+            if (effAutoHide && _barRect.Bottom > _barRect.Top)
+            {
+                _autoShown = true;
+                return _barRect;
+            }
+            return r;
+        }
+
+        private void QuickSettings_Click(object sender, RoutedEventArgs e)
+        {
+            if (!_theme.CustomQuickSettings || Keyboard.Modifiers != ModifierKeys.None)
+            {
+                Native.WinKey(0x41); // Win+A
+                return;
+            }
+            _quickPopup ??= new QuickTogglesWindow(this, _theme);
+            if (_quickPopup.IsVisible || (DateTime.Now - _quickPopup.HiddenAt).TotalMilliseconds < 250)
+            {
+                _quickPopup.Hide();
+                return;
+            }
+            _calendarPopup?.Hide();
+            _quickPopup.ShowAt(PopupBarAnchor(), ElementScreenRect(sender) ?? ElementScreenRect(QuickButton), _theme);
+        }
+
+        private void Clock_Click(object sender, RoutedEventArgs e)
+        {
+            if (!_theme.CustomClockFlyout || Keyboard.Modifiers != ModifierKeys.None)
+            {
+                Native.WinKey(0x4E); // Win+N
+                return;
+            }
+            _calendarPopup ??= new CalendarWeatherWindow(this, _theme);
+            if (_calendarPopup.IsVisible || (DateTime.Now - _calendarPopup.HiddenAt).TotalMilliseconds < 250)
+            {
+                _calendarPopup.Hide();
+                return;
+            }
+            _quickPopup?.Hide();
+            _calendarPopup.ShowAt(PopupBarAnchor(), ElementScreenRect(sender) ?? ElementScreenRect(ClockButton), _theme);
+        }
+
+        private void Pomodoro_Click(object sender, RoutedEventArgs e)
+        {
+            PomodoroService.Toggle();
+            UpdateWidgets();
+        }
+
+        private void Pomodoro_RightClick(object sender, MouseButtonEventArgs e)
+        {
+            e.Handled = true;
+            var m = new ContextMenu();
+            void Add(string header, Action act)
+            {
+                var mi = new MenuItem { Header = header };
+                mi.Click += (_, _) => { act(); UpdateWidgets(); };
+                m.Items.Add(mi);
+            }
+            Add("▶ Старт / Пауза", () => PomodoroService.Toggle());
+            Add("⏭ Следующий этап", () => PomodoroService.SkipPhase());
+            Add("↺ Сбросить", () => PomodoroService.Reset());
+            m.Items.Add(new Separator());
+            Add("⏱ 25 мин / 5 мин", () => PomodoroService.SetPreset(25, 5));
+            Add("⏱ 50 мин / 10 мин", () => PomodoroService.SetPreset(50, 10));
+            m.PlacementTarget = PomodoroWidgetBox;
+            m.IsOpen = true;
+        }
+
+        private void Workspace_Click(object sender, RoutedEventArgs e)
+        {
+            EnsureDefaultWorkspaces();
+            var m = new ContextMenu();
+            foreach (var ws in _theme.Workspaces)
+            {
+                string name = ws.Name;
+                var mi = new MenuItem
+                {
+                    Header = (string.Equals(name, _theme.ActiveWorkspace, StringComparison.OrdinalIgnoreCase) ? "✓ " : "   ") + name
+                };
+                mi.Click += (_, _) => SwitchWorkspace(name);
+                m.Items.Add(mi);
+            }
+            m.PlacementTarget = WorkspaceWidgetBox;
+            m.IsOpen = true;
+        }
+
+        private void EnsureDefaultWorkspaces()
+        {
+            _theme.Workspaces ??= new();
+            if (_theme.Workspaces.Count == 0)
+            {
+                _theme.Workspaces.Add(new WorkspaceProfile { Name = "Default", Pinned = new(_theme.Pinned ?? new()) });
+                _theme.Workspaces.Add(new WorkspaceProfile { Name = "Работа", Pinned = new(_theme.Pinned ?? new()) });
+                _theme.Workspaces.Add(new WorkspaceProfile { Name = "Игры", Pinned = new() });
+                _theme.Workspaces.Add(new WorkspaceProfile { Name = "Монтаж", Pinned = new(_theme.Pinned ?? new()) });
+            }
+        }
+
+        private void SwitchWorkspace(string targetName)
+        {
+            EnsureDefaultWorkspaces();
+            var cur = _theme.Workspaces.FirstOrDefault(w => string.Equals(w.Name, _theme.ActiveWorkspace, StringComparison.OrdinalIgnoreCase));
+            if (cur != null) cur.Pinned = new(_theme.Pinned ?? new());
+
+            var next = _theme.Workspaces.FirstOrDefault(w => string.Equals(w.Name, targetName, StringComparison.OrdinalIgnoreCase));
+            if (next == null) return;
+            _theme.ActiveWorkspace = next.Name;
+            _theme.Pinned = new(next.Pinned ?? new());
+            ApplySettings(pinnedChanged: true);
+        }
+
+        internal void LoadPluginsUi()
+        {
+            if (PluginsHost == null) return;
+            PluginsHost.Children.Clear();
+            _pluginCtx = new PluginContext
+            {
+                BarWindow = this,
+                Log = App.Log,
+                CpuPercent = () => TelemetryService.Current.Cpu,
+                RamPercent = () => TelemetryService.Current.Ram
+            };
+            _plugins = PluginHost.CreateInstances(_pluginCtx);
+            foreach (var (_, ui) in _plugins)
+                PluginsHost.Children.Add(ui);
+        }
+
+        private void TickPlugins()
+        {
+            if (_plugins == null || _plugins.Count == 0 || _pluginCtx == null) return;
+            foreach (var (p, _) in _plugins)
+                try { p.OnTick(_pluginCtx); } catch { }
+        }
+
+        internal void ActivateSlot(int index)
+        {
+            if (index < 0 || index >= _barItems.Count) return;
+            var item = _barItems[index];
+            if (!item.IsRunning)
+            {
+                if (item.Master.IsRunning) WindowTracker.ActivateWindow(item.Master.Hwnd);
+                else WindowTracker.Launch(item.Master);
+                return;
+            }
+            IntPtr fg = Native.GetForegroundWindow();
+            int curIdx = item.Windows.IndexOf(fg);
+            if (curIdx >= 0 && item.Windows.Count > 1)
+                WindowTracker.ActivateWindow(item.Windows[(curIdx + 1) % item.Windows.Count]);
+            else
+                WindowTracker.ActivateWindow(item.Hwnd);
+        }
         private void TaskManager_Click(object sender, RoutedEventArgs e)
         {
             try { Process.Start(new ProcessStartInfo("taskmgr.exe") { UseShellExecute = true }); } catch { }
@@ -1088,7 +1390,8 @@ namespace CustomTaskbar
             if (!force && !btn.IsMouseOver) return;
             var p = btn.PointToScreen(new Point(btn.ActualWidth / 2, 0));
             Native.GetWindowRect(_hwnd, out var r);
-            int anchorTop = _theme.AutoHide ? Math.Min(r.Top, _barRect.Top) : r.Top;
+            bool effAutoHide = MonCfg()?.AutoHide ?? _theme.AutoHide;
+            int anchorTop = effAutoHide ? Math.Min(r.Top, _barRect.Top) : r.Top;
             _preview.ShowFor(item, (int)p.X, anchorTop, item.Windows);
         }
 
@@ -1193,6 +1496,17 @@ namespace CustomTaskbar
         private void TaskList_Wheel(object sender, MouseWheelEventArgs e)
         {
             if (!_theme.WheelSwitchWindows) return;
+            if (_hoverButton?.DataContext is TaskItem hovered && hovered.IsRunning && hovered.Windows.Count > 1)
+            {
+                IntPtr fg = Native.GetForegroundWindow();
+                int idx = hovered.Windows.IndexOf(fg);
+                int nextWin = (idx < 0 ? 0 : idx + (e.Delta < 0 ? 1 : -1) + hovered.Windows.Count) % hovered.Windows.Count;
+                IntPtr target = hovered.Windows[nextWin];
+                if (Native.IsIconic(target)) Native.ShowWindow(target, Native.SW_RESTORE);
+                Native.SetForegroundWindow(target);
+                e.Handled = true;
+                return;
+            }
             var running = _barItems.Where(i => i.IsRunning).ToList();
             if (running.Count == 0) return;
             int cur = running.FindIndex(i => i.IsActive);
@@ -1200,6 +1514,40 @@ namespace CustomTaskbar
             Native.SetForegroundWindow(running[next].Hwnd);
             if (Native.IsIconic(running[next].Hwnd)) Native.ShowWindow(running[next].Hwnd, Native.SW_RESTORE);
             e.Handled = true;
+        }
+
+        private void TaskList_DockMove(object sender, MouseEventArgs e)
+        {
+            if (!_theme.DockMagnification) return;
+            Point pos = e.GetPosition(TaskList);
+            double maxScale = Math.Clamp(_theme.DockScale, 1.1, 1.9);
+            double radius = Math.Max(70, _theme.ButtonWidth * 2.2);
+
+            for (int i = 0; i < TaskList.Items.Count; i++)
+            {
+                if (TaskList.ItemContainerGenerator.ContainerFromIndex(i) is not ContentPresenter cp) continue;
+                var btn = VisualTreeHelper.GetChildrenCount(cp) > 0 ? VisualTreeHelper.GetChild(cp, 0) as FrameworkElement : cp;
+                if (btn == null) continue;
+                Point p = btn.TranslatePoint(new Point(btn.ActualWidth / 2, btn.ActualHeight / 2), TaskList);
+                double dist = Math.Abs(pos.X - p.X);
+                double factor = dist >= radius ? 0 : Math.Cos((dist / radius) * (Math.PI / 2));
+                double s = 1.0 + (maxScale - 1.0) * factor * factor;
+                btn.RenderTransformOrigin = new Point(0.5, 0.9);
+                if (btn.RenderTransform is ScaleTransform st) { st.ScaleX = s; st.ScaleY = s; }
+                else btn.RenderTransform = new ScaleTransform(s, s);
+                Panel.SetZIndex(cp, factor > 0.5 ? 2 : 0);
+            }
+        }
+
+        private void TaskList_DockLeave(object sender, MouseEventArgs e)
+        {
+            for (int i = 0; i < TaskList.Items.Count; i++)
+            {
+                if (TaskList.ItemContainerGenerator.ContainerFromIndex(i) is not ContentPresenter cp) continue;
+                var btn = VisualTreeHelper.GetChildrenCount(cp) > 0 ? VisualTreeHelper.GetChild(cp, 0) as FrameworkElement : cp;
+                if (btn?.RenderTransform is ScaleTransform st) { st.ScaleX = 1; st.ScaleY = 1; }
+                Panel.SetZIndex(cp, 0);
+            }
         }
 
         // ---- drag to reorder ----

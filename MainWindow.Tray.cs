@@ -97,8 +97,15 @@ namespace CustomTaskbar
             ReadPromoted();
 
             var icons = area.TrayIcons.Where(i => !i.IsHidden && i.Icon != null && !DrawnByUs.Contains(i.GUID)).ToList();
-            var pinned = icons.Where(i => AlwaysShown.Contains(i.GUID) ||
-                                          (i.Path != null && _promoted.Contains(Path.GetFileName(i.Path)))).ToList();
+            string KeyOf(TrayIcon i) => !string.IsNullOrEmpty(i.Path) ? Path.GetFileName(i.Path) : i.GUID.ToString();
+            var pinned = icons.Where(i =>
+            {
+                string k = KeyOf(i);
+                if (_theme.HiddenTray != null && _theme.HiddenTray.Contains(k, StringComparer.OrdinalIgnoreCase)) return false;
+                if (_theme.PromotedTray != null && _theme.PromotedTray.Contains(k, StringComparer.OrdinalIgnoreCase)) return true;
+                return AlwaysShown.Contains(i.GUID) ||
+                       (i.Path != null && _promoted.Contains(Path.GetFileName(i.Path)));
+            }).ToList();
             var overflow = icons.Except(pinned).ToList();
 
             Sync(_pinnedTray, pinned);
@@ -136,7 +143,8 @@ namespace CustomTaskbar
             OverflowBorder.Background = neutral ? (Brush)Application.Current.Resources["MenuBg"]
                 : brush ?? new SolidColorBrush(tint ?? Color.FromRgb(0x2C, 0x2C, 0x2C)); // keep the setting's own transparency
             OverflowBorder.BorderBrush = _theme.BackgroundMode == "Transparent"
-                ? Brushes.Transparent : (Brush)Application.Current.Resources["MenuBorder"];
+                ? Brushes.Transparent
+                : (neutral ? (Brush)Application.Current.Resources["MenuBorder"] : new SolidColorBrush(Surface.ThemeBorder(_theme, minAlpha: 0x36)));
             OverflowBorder.Effect = _theme.BackgroundMode == "Transparent" ? null
                 : new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 16, ShadowDepth = 3, Direction = 270, Opacity = 0.3 };
             bool glass = !neutral && tint != null && brush == null; // acrylic-style setting
@@ -195,6 +203,27 @@ namespace CustomTaskbar
         private void Tray_MouseUp(object sender, MouseButtonEventArgs e)
         {
             if (IconOf(sender) is not TrayIcon icon) return;
+            if (e.ChangedButton == MouseButton.Right && Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+            {
+                string k = !string.IsNullOrEmpty(icon.Path) ? Path.GetFileName(icon.Path) : icon.GUID.ToString();
+                bool isOver = OverflowPopup.IsOpen;
+                _theme.PromotedTray ??= new();
+                _theme.HiddenTray ??= new();
+                if (isOver)
+                {
+                    _theme.HiddenTray.RemoveAll(x => string.Equals(x, k, StringComparison.OrdinalIgnoreCase));
+                    if (!_theme.PromotedTray.Contains(k, StringComparer.OrdinalIgnoreCase)) _theme.PromotedTray.Add(k);
+                }
+                else
+                {
+                    _theme.PromotedTray.RemoveAll(x => string.Equals(x, k, StringComparison.OrdinalIgnoreCase));
+                    if (!_theme.HiddenTray.Contains(k, StringComparer.OrdinalIgnoreCase)) _theme.HiddenTray.Add(k);
+                }
+                RefreshTray();
+                TaskbarHost.RequestSave();
+                e.Handled = true;
+                return;
+            }
             UpdatePlacement((FrameworkElement)sender, icon);
             icon.IconMouseUp(e.ChangedButton, MouseHelper.GetCursorPositionParam(),
                 System.Windows.Forms.SystemInformation.DoubleClickTime);

@@ -157,61 +157,59 @@
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
 
-            <!-- Widgets + Start + search + task view + apps -->
-            <!-- Fitts' corner: the bottom-left pixels of the screen open Start too -->
             <Border x:Name="CornerHit" Grid.Column="0" Width="6" HorizontalAlignment="Left" Background="#01000000"
                     MouseLeftButtonUp="Corner_Click" Panel.ZIndex="2"/>
-            <StackPanel x:Name="MainGroup" Grid.Column="0" Orientation="Horizontal" Margin="6,0,0,0">
-                <Button x:Name="WidgetsButton" Style="{StaticResource BarButton}" Click="Widgets_Click"
-                        MinWidth="{DynamicResource ButtonWidth}" ToolTip="Мини-приложения">
-                    <Canvas Width="20" Height="20">
-                        <Rectangle Canvas.Left="0" Canvas.Top="0" Width="9" Height="12" RadiusX="2" RadiusY="2" Fill="#FF4CC2FF"/>
-                        <Rectangle Canvas.Left="11" Canvas.Top="0" Width="9" Height="7" RadiusX="2" RadiusY="2" Fill="#FFE8E8E8"/>
-                        <Rectangle Canvas.Left="0" Canvas.Top="14" Width="9" Height="6" RadiusX="2" RadiusY="2" Fill="#FFE8E8E8"/>
-                        <Rectangle Canvas.Left="11" Canvas.Top="9" Width="9" Height="11" RadiusX="2" RadiusY="2" Fill="#FF2C8DE0"/>
-                    </Canvas>
-                </Button>
-                <Button x:Name="StartButton" Style="{StaticResource BarButton}" Click="Start_Click"
-                        MinWidth="{DynamicResource ButtonWidth}" ToolTip="Пуск">
-                    <Path Fill="{StaticResource LogoBrush}" Width="24" Height="24" Stretch="Uniform"
-                          Data="M0,0 H11.4 V11.4 H0 Z M12.6,0 H24 V11.4 H12.6 Z M0,12.6 H11.4 V24 H0 Z M12.6,12.6 H24 V24 H12.6 Z"/>
-                </Button>
-                <Button x:Name="SearchButton" Style="{StaticResource BarButton}" Click="Search_Click"
-                        MinWidth="{DynamicResource ButtonWidth}" ToolTip="Поиск">
-                    <!-- Windows 11 search magnifier (thicker than the font glyph) -->
-                    <Canvas Width="22" Height="22">
-                        <Ellipse Canvas.Left="2" Canvas.Top="2" Width="14" Height="14" StrokeThickness="2.2" Stroke="{DynamicResource Fg}"/>
-                        <Line X1="14" Y1="14" X2="20.5" Y2="20.5" StrokeThickness="2.4" Stroke="{DynamicResource Fg}"
-                              StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                    </Canvas>
-                </Button>
-                <Button x:Name="TaskViewButton" Style="{StaticResource BarButton}" Click="TaskView_Click"
-                        MinWidth="{DynamicResource ButtonWidth}" ToolTip="Представление задач">
-                    <!-- Windows 11 task view: light window behind (top-right), dark one in front (bottom-left) -->
-                    <Canvas Width="24" Height="22">
-                        <Rectangle Canvas.Left="8" Canvas.Top="1" Width="15" Height="13" RadiusX="2.5" RadiusY="2.5" Fill="#FFF4F4F4"/>
-                        <Rectangle Canvas.Left="1" Canvas.Top="7" Width="15" Height="13" RadiusX="2.5" RadiusY="2.5"
-                                   Stroke="#FFB4B4B4" StrokeThickness="1">
-                            <Rectangle.Fill>
-                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                    <GradientStop Color="#FF7A7A7A" Offset="0"/>
-                                    <GradientStop Color="#FF5C5C5C" Offset="1"/>
-                                </LinearGradientBrush>
-                            </Rectangle.Fill>
-                        </Rectangle>
-                    </Canvas>
-                </Button>
 
-                <ItemsControl x:Name="TaskList">
-                    <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <StackPanel Orientation="Horizontal"/>
-                        </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
+            <StackPanel x:Name="ZoneLeftPanel" Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left" Margin="6,0,0,0">
+                <StackPanel x:Name="MainGroup" Orientation="Horizontal">
+                    <Button x:Name="WidgetsButton" Style="{StaticResource BarButton}" Click="Widgets_Click"
+                            MinWidth="{DynamicResource ButtonWidth}" ToolTip="Мини-приложения">
+                        <Canvas Width="20" Height="20">
+                            <Rectangle Canvas.Left="0" Canvas.Top="0" Width="9" Height="12" RadiusX="2" RadiusY="2" Fill="#FF4CC2FF"/>
+                            <Rectangle Canvas.Left="11" Canvas.Top="0" Width="9" Height="7" RadiusX="2" RadiusY="2" Fill="#FFE8E8E8"/>
+                            <Rectangle Canvas.Left="0" Canvas.Top="14" Width="9" Height="6" RadiusX="2" RadiusY="2" Fill="#FFE8E8E8"/>
+                            <Rectangle Canvas.Left="11" Canvas.Top="9" Width="9" Height="11" RadiusX="2" RadiusY="2" Fill="#FF2C8DE0"/>
+                        </Canvas>
+                    </Button>
+                    <Button x:Name="StartButton" Style="{StaticResource BarButton}" Click="Start_Click"
+                            MinWidth="{DynamicResource ButtonWidth}" ToolTip="Пуск">
+                        <Path Fill="{StaticResource LogoBrush}" Width="24" Height="24" Stretch="Uniform"
+                              Data="M0,0 H11.4 V11.4 H0 Z M12.6,0 H24 V11.4 H12.6 Z M0,12.6 H11.4 V24 H0 Z M12.6,12.6 H24 V24 H12.6 Z"/>
+                    </Button>
+                    <Button x:Name="SearchButton" Style="{StaticResource BarButton}" Click="Search_Click"
+                            MinWidth="{DynamicResource ButtonWidth}" ToolTip="Поиск">
+                        <Canvas Width="22" Height="22">
+                            <Ellipse Canvas.Left="2" Canvas.Top="2" Width="14" Height="14" StrokeThickness="2.2" Stroke="{DynamicResource Fg}"/>
+                            <Line X1="14" Y1="14" X2="20.5" Y2="20.5" StrokeThickness="2.4" Stroke="{DynamicResource Fg}"
+                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                        </Canvas>
+                    </Button>
+                    <Button x:Name="TaskViewButton" Style="{StaticResource BarButton}" Click="TaskView_Click"
+                            MinWidth="{DynamicResource ButtonWidth}" ToolTip="Представление задач">
+                        <Canvas Width="24" Height="22">
+                            <Rectangle Canvas.Left="8" Canvas.Top="1" Width="15" Height="13" RadiusX="2.5" RadiusY="2.5" Fill="#FFF4F4F4"/>
+                            <Rectangle Canvas.Left="1" Canvas.Top="7" Width="15" Height="13" RadiusX="2.5" RadiusY="2.5"
+                                       Stroke="#FFB4B4B4" StrokeThickness="1">
+                                <Rectangle.Fill>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#FF7A7A7A" Offset="0"/>
+                                        <GradientStop Color="#FF5C5C5C" Offset="1"/>
+                                    </LinearGradientBrush>
+                                </Rectangle.Fill>
+                            </Rectangle>
+                        </Canvas>
+                    </Button>
+
+                    <ItemsControl x:Name="TaskList" PreviewMouseMove="TaskList_DockMove" MouseLeave="TaskList_DockLeave">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Orientation="Horizontal"/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
                             <Button x:Name="Btn" Style="{StaticResource BarButton}" Click="Task_Click"
@@ -336,11 +334,12 @@
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
+                </StackPanel>
             </StackPanel>
 
-            <!-- Widgets: media, CPU/RAM, network -->
-            <StackPanel x:Name="WidgetArea" Grid.Column="1" Orientation="Horizontal">
-                <Border x:Name="MediaWidgetBox" Margin="0,4,6,4" Visibility="Collapsed">
+            <!-- Center zone -->
+            <StackPanel x:Name="ZoneCenterPanel" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center">
+                <Border x:Name="MediaWidgetBox" Margin="4,4,6,4" Visibility="Collapsed">
                     <StackPanel Orientation="Horizontal">
                         <Button x:Name="MediaPrevBtn" Style="{StaticResource BarButton}" Padding="6,0" Click="MediaPrev_Click" ToolTip="Предыдущий трек">
                             <TextBlock Style="{StaticResource Glyph}" Text="&#xE892;" FontSize="12"/>
@@ -369,53 +368,62 @@
                         <TextBlock x:Name="NetUpText" Foreground="{DynamicResource Fg}" FontSize="11"/>
                     </StackPanel>
                 </Button>
+                <Button x:Name="WeatherWidgetBox" Style="{StaticResource BarButton}" Click="Clock_Click" Padding="8,0" Visibility="Collapsed">
+                    <TextBlock x:Name="WeatherShortText" Foreground="{DynamicResource Fg}" FontSize="12" VerticalAlignment="Center"/>
+                </Button>
+                <Button x:Name="PomodoroWidgetBox" Style="{StaticResource BarButton}" Click="Pomodoro_Click" MouseRightButtonUp="Pomodoro_RightClick" Padding="8,0" Visibility="Collapsed" ToolTip="Таймер фокуса (ЛКМ: старт/пауза, ПКМ: меню)">
+                    <TextBlock x:Name="PomodoroText" Foreground="{DynamicResource Fg}" FontSize="12" VerticalAlignment="Center" Text="🍅 25:00"/>
+                </Button>
+                <Button x:Name="WorkspaceWidgetBox" Style="{StaticResource BarButton}" Click="Workspace_Click" Padding="8,0" Visibility="Collapsed" ToolTip="Профили рабочего пространства">
+                    <TextBlock x:Name="WorkspaceText" Foreground="{DynamicResource Fg}" FontSize="12" VerticalAlignment="Center" Text="📁 Default"/>
+                </Button>
+                <StackPanel x:Name="PluginsHost" Orientation="Horizontal" VerticalAlignment="Center"/>
             </StackPanel>
 
-            <!-- System area -->
-            <StackPanel Grid.Column="2" Orientation="Horizontal">
-                <!-- ^ hidden tray icons -->
-                <Button x:Name="ChevronButton" Style="{StaticResource BarButton}" Click="Chevron_Click" ToolTip="Отображать скрытые значки">
-                    <TextBlock x:Name="ChevronGlyph" Style="{StaticResource Glyph}" Text="&#xE70E;" FontSize="12" RenderTransformOrigin="0.5,0.5">
-                        <TextBlock.RenderTransform><RotateTransform x:Name="ChevronRotate"/></TextBlock.RenderTransform>
-                    </TextBlock>
-                </Button>
-                <Popup x:Name="OverflowPopup" PlacementTarget="{Binding ElementName=ChevronButton}" Placement="Top"
-                       StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade" VerticalOffset="-4"
-                       Closed="Overflow_Closed">
-                    <!-- Windows 11 hidden-icons flyout: 5 columns of 40px cells -->
-                    <Border x:Name="OverflowBorder" Margin="12" CornerRadius="8" Padding="6" BorderThickness="1">
-                        <Border.Effect><DropShadowEffect BlurRadius="16" ShadowDepth="3" Direction="270" Opacity="0.3"/></Border.Effect>
-                        <ItemsControl x:Name="OverflowTray" ItemTemplate="{StaticResource OverflowIconTemplate}">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate><WrapPanel Width="200" ItemWidth="40" ItemHeight="40"/></ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
-                        </ItemsControl>
-                    </Border>
-                </Popup>
+            <!-- Right zone -->
+            <StackPanel x:Name="ZoneRightPanel" Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,4,0">
+                <StackPanel x:Name="TrayBox" Orientation="Horizontal">
+                    <Button x:Name="ChevronButton" Style="{StaticResource BarButton}" Click="Chevron_Click" ToolTip="Отображать скрытые значки">
+                        <TextBlock x:Name="ChevronGlyph" Style="{StaticResource Glyph}" Text="&#xE70E;" FontSize="12" RenderTransformOrigin="0.5,0.5">
+                            <TextBlock.RenderTransform><RotateTransform x:Name="ChevronRotate"/></TextBlock.RenderTransform>
+                        </TextBlock>
+                    </Button>
+                    <Popup x:Name="OverflowPopup" PlacementTarget="{Binding ElementName=ChevronButton}" Placement="Top"
+                           StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade" VerticalOffset="-4"
+                           Closed="Overflow_Closed">
+                        <Border x:Name="OverflowBorder" Margin="12" CornerRadius="8" Padding="6" BorderThickness="1">
+                            <Border.Effect><DropShadowEffect BlurRadius="16" ShadowDepth="3" Direction="270" Opacity="0.3"/></Border.Effect>
+                            <ItemsControl x:Name="OverflowTray" ItemTemplate="{StaticResource OverflowIconTemplate}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate><WrapPanel Width="200" ItemWidth="40" ItemHeight="40"/></ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                            </ItemsControl>
+                        </Border>
+                    </Popup>
 
-                <!-- Windows Update: restart required (Explorer draws this itself, so we do too) -->
-                <Button x:Name="UpdateButton" Style="{StaticResource BarButton}" Padding="6,0" Click="Update_Click"
-                        Visibility="Collapsed" ToolTip="Требуется перезагрузка для установки обновлений">
-                    <Grid Width="18" Height="18">
-                        <TextBlock Style="{StaticResource Glyph}" Text="&#xE895;" FontSize="16" HorizontalAlignment="Center"/>
-                        <Ellipse Width="9" Height="9" Fill="#FFF7901E"
-                                 HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-3,-3"/>
-                    </Grid>
-                </Button>
+                    <Button x:Name="UpdateButton" Style="{StaticResource BarButton}" Padding="6,0" Click="Update_Click"
+                            Visibility="Collapsed" ToolTip="Требуется перезагрузка для установки обновлений">
+                        <Grid Width="18" Height="18">
+                            <TextBlock Style="{StaticResource Glyph}" Text="&#xE895;" FontSize="16" HorizontalAlignment="Center"/>
+                            <Ellipse Width="9" Height="9" Fill="#FFF7901E"
+                                     HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-3,-3"/>
+                        </Grid>
+                    </Button>
 
-                <!-- tray icons shown on the bar (promoted in Windows settings + Windows Update etc.) -->
-                <ItemsControl x:Name="PinnedTray" ItemTemplate="{StaticResource TrayIconTemplate}" VerticalAlignment="Center">
-                    <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                </ItemsControl>
+                    <ItemsControl x:Name="PinnedTray" ItemTemplate="{StaticResource TrayIconTemplate}" VerticalAlignment="Center">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                    </ItemsControl>
 
-                <Button x:Name="ToggleButton" Style="{StaticResource BarButton}" Click="Toggle_Click" ToolTip="Панель Windows (Ctrl+Alt+B)">
-                    <TextBlock Style="{StaticResource Glyph}" Text="&#xE8AB;" FontSize="12" Opacity="0.6"/>
-                </Button>
-                <Button x:Name="LangButton" Style="{StaticResource BarButton}" Click="Language_Click" Padding="6,0">
-                    <TextBlock x:Name="LangText" Foreground="{DynamicResource Fg}" VerticalAlignment="Center"/>
-                </Button>
+                    <Button x:Name="ToggleButton" Style="{StaticResource BarButton}" Click="Toggle_Click" ToolTip="Панель Windows (Ctrl+Alt+B)">
+                        <TextBlock Style="{StaticResource Glyph}" Text="&#xE8AB;" FontSize="12" Opacity="0.6"/>
+                    </Button>
+                    <Button x:Name="LangButton" Style="{StaticResource BarButton}" Click="Language_Click" Padding="6,0">
+                        <TextBlock x:Name="LangText" Foreground="{DynamicResource Fg}" VerticalAlignment="Center"/>
+                    </Button>
+                </StackPanel>
+
                 <Button x:Name="QuickButton" Style="{StaticResource BarButton}" Click="QuickSettings_Click" Padding="10,0">
                     <StackPanel Orientation="Horizontal" Background="Transparent">
                         <TextBlock x:Name="NetGlyph" Style="{StaticResource Glyph}" Text="&#xE701;"/>
@@ -430,7 +438,14 @@
                             <TextBlock x:Name="ClockText" HorizontalAlignment="Right" Foreground="{DynamicResource Fg}"/>
                             <TextBlock x:Name="DateText" HorizontalAlignment="Right" Foreground="{DynamicResource Fg}"/>
                         </StackPanel>
-                        <TextBlock x:Name="BellGlyph" Style="{StaticResource Glyph}" Text="&#xEA8F;" Margin="10,0,0,0" FontSize="15"/>
+                        <Grid x:Name="BellBox" Margin="10,0,0,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="BellGlyph" Style="{StaticResource Glyph}" Text="&#xEA8F;" FontSize="15" Margin="0"/>
+                            <Border x:Name="NotifBadge" MinWidth="14" Height="14" CornerRadius="7" Background="{DynamicResource AccentBrush}"
+                                    HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-4,-5,0" Padding="3,0" Visibility="Collapsed">
+                                <TextBlock x:Name="NotifCountText" FontSize="9" FontWeight="Bold" Foreground="White"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                        </Grid>
                     </StackPanel>
                 </Button>
             </StackPanel>

@@ -541,6 +541,22 @@ namespace CustomTaskbar
             item.LaunchedAt = DateTime.Now;
             try
             {
+                if (!asAdmin && !target.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
+                {
+                    string exe = item.Exe ?? (target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? target : PinnedImport.ResolveTarget(target));
+                    if (!string.IsNullOrEmpty(exe))
+                    {
+                        string stem = Path.GetFileNameWithoutExtension(exe);
+                        var procs = Process.GetProcessesByName(stem);
+                        bool runningInTray = procs.Length > 0;
+                        foreach (var p in procs) p.Dispose();
+                        if (runningInTray && ShellHost.TryOpenFromTray(exe))
+                        {
+                            item.IsLaunching = false;
+                            return;
+                        }
+                    }
+                }
                 if (target.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
                     Process.Start("explorer.exe", target);
                 else
@@ -549,18 +565,44 @@ namespace CustomTaskbar
             catch { item.IsLaunching = false; }
         }
 
+        private static bool IsWindowForegroundOrOwned(IntPtr h)
+        {
+            IntPtr fg = Native.GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+            if (fg == h) return true;
+            if (Native.GetAncestor(fg, Native.GA_ROOTOWNER) == h || Native.GetAncestor(fg, Native.GA_ROOT) == h)
+                return true;
+            if (Native.GetWindow(fg, Native.GW_OWNER) == h)
+                return true;
+            Native.GetWindowThreadProcessId(fg, out uint fgPid);
+            Native.GetWindowThreadProcessId(h, out uint hPid);
+            if (fgPid != 0 && fgPid == hPid && Native.IsWindowVisible(h) && !Native.IsIconic(h))
+            {
+                // Если у этого же процесса в фокусе служебное/QML-окно, считаем наше видимое окно активным.
+                return !Native.IsWindowVisible(fg) || Native.GetWindowTextLength(fg) == 0;
+            }
+            return false;
+        }
+
         public static void ActivateWindow(IntPtr h)
         {
             if (!Native.IsWindow(h)) return;
-            if (Native.IsIconic(h))
+            if (Native.IsIconic(h) || !Native.IsWindowVisible(h))
             {
-                Native.ShowWindow(h, Native.SW_RESTORE);
-                Native.SetForegroundWindow(h);
+                Native.BringToFront(h);
+                return;
             }
-            else if (Native.GetForegroundWindow() == h)
+            if (IsWindowForegroundOrOwned(h))
+            {
                 Native.ShowWindow(h, Native.SW_MINIMIZE);
-            else
-                Native.SetForegroundWindow(h);
+                if (!Native.IsIconic(h) && Native.IsWindowVisible(h))
+                {
+                    Native.PostMessage(h, Native.WM_SYSCOMMAND, (IntPtr)Native.SC_MINIMIZE, IntPtr.Zero);
+                    Native.ShowWindowAsync(h, Native.SW_SHOWMINNOACTIVE);
+                }
+                return;
+            }
+            Native.BringToFront(h);
         }
 
         public static void CloseWindow(IntPtr h) => Native.PostMessage(h, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);

@@ -20,23 +20,30 @@ namespace CustomTaskbar
         public (int volume, bool muted)? AudioState { get; init; }
         public bool UpdatePending { get; init; }
         public (string title, string artist, bool playing)? Media { get; init; }
+        public int UnreadNotifications { get; init; }
+        public bool DndActive { get; init; }
+        public string WeatherShort { get; init; }
     }
 
     /// <summary>
-    /// Единый фоновый сборщик телеметрии (сеть, звук, CPU/RAM, медиа) для всех панелей:
-    /// не блокирует UI-поток и не дублирует тяжёлые вызовы для каждого монитора.
+    /// Единый фоновый сборщик телеметрии (сеть, звук, CPU/RAM, медиа, уведомления, погода) для всех панелей:
+    /// не блокирует UI-поток и замедляет опрос в полноэкранном/игровом режиме.
     /// </summary>
     internal static class TelemetryService
     {
         private static readonly SystemStats _stats = new();
         private static readonly MediaWidget _media = new();
         private static volatile TelemetrySnapshot _current = new();
-        private static volatile bool _wantStats, _wantNet, _wantMedia, _wantTray;
+        private static volatile bool _wantStats, _wantNet, _wantMedia, _wantTray, _wantNotif, _wantWeather;
+        private static volatile bool _gameModeThrottle = true, _fullscreenActive;
+        private static volatile string _weatherCity = "";
         private static CancellationTokenSource _cts;
         private static int _tickCount;
 
         public static TelemetrySnapshot Current => _current;
         public static MediaWidget Media => _media;
+
+        public static void SetFullscreenMode(bool active) => _fullscreenActive = active;
 
         public static void UpdateConfig(Theme t)
         {
@@ -45,6 +52,10 @@ namespace CustomTaskbar
             _wantNet = t.WidgetNetSpeed;
             _wantMedia = t.WidgetMedia;
             _wantTray = t.ShowTray;
+            _wantNotif = t.ShowNotificationCount && (t.ShowBell || t.ShowClock);
+            _wantWeather = t.WidgetWeather || t.CustomClockFlyout;
+            _weatherCity = t.WeatherCity ?? "";
+            _gameModeThrottle = t.GameModeThrottle;
         }
 
         public static void Start()
@@ -68,8 +79,16 @@ namespace CustomTaskbar
             {
                 try
                 {
-                    bool slowTick = (_tickCount++ & 1) == 0; // раз в ~2 сек для иконок статуса и сети в трее
+                    bool gameThrottle = _gameModeThrottle && _fullscreenActive;
+                    bool slowTick = (_tickCount++ & 1) == 0;
                     var prev = _current;
+
+                    if (gameThrottle && (_tickCount % 5) != 0)
+                    {
+                        try { await Task.Delay(1000, token); }
+                        catch (OperationCanceledException) { break; }
+                        continue;
+                    }
 
                     int cpu = _wantStats ? _stats.Cpu() : prev.Cpu;
                     int ram = _wantStats ? SystemStats.Ram() : prev.Ram;
@@ -90,7 +109,20 @@ namespace CustomTaskbar
 
                     var audio = slowTick ? Audio.Get() : prev.AudioState;
                     bool upd = slowTick ? CheckUpdatePending() : prev.UpdatePending;
-                    var media = _wantMedia ? await _media.GetAsync() : null;
+                    var media = _wantMedia && !gameThrottle ? await _media.GetAsync() : null;
+
+                    int notifCount = prev.UnreadNotifications;
+                    bool dnd = prev.DndActive;
+                    if (slowTick)
+                    {
+                        dnd = SystemToggles.IsDndEnabled();
+                        notifCount = _wantNotif && !gameThrottle ? await SystemToggles.GetUnreadNotificationsCountAsync() : 0;
+                    }
+
+                    if (_wantWeather && (_tickCount % 15) == 1)
+                        WeatherCalendarService.RefreshWeatherAsync(_weatherCity);
+                    var w = WeatherCalendarService.CurrentWeather;
+                    string wShort = w != null ? $"{w.Icon} {w.Temp}" : prev.WeatherShort;
 
                     _current = new TelemetrySnapshot
                     {
@@ -103,7 +135,10 @@ namespace CustomTaskbar
                         NetAdapterName = netName,
                         AudioState = audio,
                         UpdatePending = upd,
-                        Media = media
+                        Media = media,
+                        UnreadNotifications = notifCount,
+                        DndActive = dnd,
+                        WeatherShort = wShort
                     };
                 }
                 catch { }

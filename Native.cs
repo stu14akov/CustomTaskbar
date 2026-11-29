@@ -26,12 +26,13 @@ namespace CustomTaskbar
         public const int ABS_AUTOHIDE = 1, ABS_ALWAYSONTOP = 2;
         public const int ABN_POSCHANGED = 1;
 
-        public const int SW_HIDE = 0, SW_SHOWNA = 8, SW_MINIMIZE = 6, SW_RESTORE = 9;
+        public const int SW_HIDE = 0, SW_SHOW = 5, SW_MINIMIZE = 6, SW_SHOWMINNOACTIVE = 7, SW_SHOWNA = 8, SW_RESTORE = 9, SW_FORCEMINIMIZE = 11;
         public const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
-        public const long WS_CAPTION = 0x00C00000, WS_THICKFRAME = 0x00040000, WS_MAXIMIZE = 0x01000000;
+        public const long WS_CAPTION = 0x00C00000, WS_THICKFRAME = 0x00040000, WS_MINIMIZEBOX = 0x00020000, WS_MAXIMIZE = 0x01000000;
         public const int WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000, WS_EX_NOACTIVATE = 0x08000000;
-        public const uint GW_OWNER = 4;
-        public const uint WM_GETICON = 0x7F, WM_SETICON = 0x80, WM_CLOSE = 0x10;
+        public const uint GW_OWNER = 4, GA_ROOT = 2, GA_ROOTOWNER = 3;
+        public const uint WM_GETICON = 0x7F, WM_SETICON = 0x80, WM_CLOSE = 0x10, WM_SYSCOMMAND = 0x0112;
+        public const int SC_MINIMIZE = 0xF020, SC_RESTORE = 0xF120;
         public const int ICON_SMALL = 0, ICON_BIG = 1, ICON_SMALL2 = 2;
         public const int GCLP_HICON = -14, GCLP_HICONSM = -34;
         public const uint SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;
@@ -44,6 +45,10 @@ namespace CustomTaskbar
         [DllImport("user32.dll")] public static extern IntPtr FindWindow(string cls, string name);
         [DllImport("user32.dll")] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string name);
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+        [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd);
+        [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr h, bool fUnknown);
+        [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+        [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int dwProcessId);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
         [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
@@ -227,13 +232,26 @@ namespace CustomTaskbar
         public static void BringToFront(IntPtr h)
         {
             if (h == IntPtr.Zero || !IsWindow(h)) return;
-            if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
+            if (!IsWindowVisible(h)) ShowWindowAsync(h, SW_SHOW);
+            if (IsIconic(h))
+            {
+                SendNotifyMessage(h, WM_SYSCOMMAND, (IntPtr)SC_RESTORE, IntPtr.Zero);
+                ShowWindowAsync(h, SW_RESTORE);
+                ShowWindow(h, SW_RESTORE);
+            }
+            GetWindowThreadProcessId(h, out uint targetPid);
+            if (targetPid != 0) AllowSetForegroundWindow((int)targetPid);
             if (SetForegroundWindow(h)) { BringWindowToTop(h); return; }
+
             uint fgThread = GetWindowThreadProcessId(GetForegroundWindow(), out _);
+            uint targetThread = GetWindowThreadProcessId(h, out _);
             uint me = GetCurrentThreadId();
             if (fgThread != 0 && fgThread != me) AttachThreadInput(me, fgThread, true);
+            if (targetThread != 0 && targetThread != me && targetThread != fgThread) AttachThreadInput(me, targetThread, true);
             SetForegroundWindow(h);
             BringWindowToTop(h);
+            if (GetForegroundWindow() != h) SwitchToThisWindow(h, true);
+            if (targetThread != 0 && targetThread != me && targetThread != fgThread) AttachThreadInput(me, targetThread, false);
             if (fgThread != 0 && fgThread != me) AttachThreadInput(me, fgThread, false);
         }
 

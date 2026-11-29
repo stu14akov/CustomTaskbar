@@ -1,0 +1,237 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Net.Http;
+using System.Reflection;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+
+namespace CustomTaskbar
+{
+    internal sealed class UpdateCheckResult
+    {
+        public bool Success { get; init; }
+        public bool UpdateAvailable { get; init; }
+        public string LatestTag { get; init; }
+        public string DownloadUrl { get; init; }
+        public string Error { get; init; }
+    }
+
+    /// <summary>
+    /// Проверка и установка обновлений с GitHub Releases (stu14akov/CustomTaskbar).
+    /// </summary>
+    internal static class Updater
+    {
+        private const string LatestReleaseApi = "https://api.github.com/repos/stu14akov/CustomTaskbar/releases/latest";
+        private static readonly HttpClient Http = CreateClient();
+        private static int _autoStarted;
+        private static int _installing;
+
+        private static HttpClient CreateClient()
+        {
+            var c = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("CustomTaskbar/2.0");
+            c.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+            return c;
+        }
+
+        public static Version CurrentVersion
+        {
+            get
+            {
+                var v = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 0, 0, 0);
+                return Normalize(v);
+            }
+        }
+
+        public static string CurrentVersionTag
+        {
+            get
+            {
+                var v = CurrentVersion;
+                return v.Build > 0 ? $"v{v.Major}.{v.Minor}.{v.Build}" : $"v{v.Major}.{v.Minor}";
+            }
+        }
+
+        public static void StartAutoCheckIfEnabled()
+        {
+            if (Interlocked.CompareExchange(ref _autoStarted, 1, 0) != 0) return;
+            Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(6000).ConfigureAwait(false);
+                    if (!TaskbarHost.Theme.AutoUpdate) return;
+                    var res = await CheckAsync().ConfigureAwait(false);
+                    if (res.Success && res.UpdateAvailable && !string.IsNullOrEmpty(res.DownloadUrl))
+                        await DownloadAndInstallAsync(res.DownloadUrl).ConfigureAwait(false);
+                }
+                catch (Exception ex) { App.Log("auto-update: " + ex.Message); }
+            });
+        }
+
+        public static async Task<UpdateCheckResult> CheckAsync()
+        {
+            try
+            {
+                using var resp = await Http.GetAsync(LatestReleaseApi).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    return new UpdateCheckResult { Error = $"HTTP {(int)resp.StatusCode}" };
+                }
+
+                string json = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                using var doc = JsonDocument.Parse(json);
+                var root = doc.RootElement;
+
+                if (root.TryGetProperty("draft", out var draft) && draft.GetBoolean())
+                    return new UpdateCheckResult { Success = true, LatestTag = CurrentVersionTag };
+
+                string tag = root.TryGetProperty("tag_name", out var tagEl) ? tagEl.GetString() : null;
+                var remote = ParseVersion(tag);
+                if (remote == null)
+                    return new UpdateCheckResult { Error = "Некорректная версия тега" };
+
+                string url = null;
+                if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var asset in assets.EnumerateArray())
+                    {
+                        string name = asset.TryGetProperty("name", out var nEl) ? nEl.GetString() : null;
+                        string dl = asset.TryGetProperty("browser_download_url", out var uEl) ? uEl.GetString() : null;
+                        if (string.IsNullOrEmpty(dl)) continue;
+                        if (string.Equals(name, "CustomTaskbar.exe", StringComparison.OrdinalIgnoreCase))
+                        {
+                            url = dl;
+                            break;
+                        }
+                        if (url == null && name != null && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                            url = dl;
+                    }
+                }
+
+                bool newer = remote > CurrentVersion;
+                return new UpdateCheckResult
+                {
+                    Success = true,
+                    UpdateAvailable = newer && !string.IsNullOrEmpty(url),
+                    LatestTag = tag ?? $"v{remote.Major}.{remote.Minor}",
+                    DownloadUrl = url
+                };
+            }
+            catch (Exception ex)
+            {
+                return new UpdateCheckResult { Error = ex.Message };
+            }
+        }
+
+        public static async Task<bool> DownloadAndInstallAsync(string downloadUrl)
+        {
+            if (string.IsNullOrEmpty(downloadUrl)) return false;
+            if (Interlocked.CompareExchange(ref _installing, 1, 0) != 0) return false;
+
+            try
+            {
+                string currentExe = Environment.ProcessPath;
+                if (string.IsNullOrEmpty(currentExe) ||
+                    !currentExe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(Path.GetFileName(currentExe), "dotnet.exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    App.Log("update skipped: not running from CustomTaskbar.exe");
+                    Interlocked.Exchange(ref _installing, 0);
+                    return false;
+                }
+
+                string stageDir = Path.GetDirectoryName(currentExe);
+                string stagedExe = Path.Combine(stageDir ?? Path.GetTempPath(), "CustomTaskbar.update.exe");
+                try
+                {
+                    using var testFs = File.Create(stagedExe);
+                }
+                catch
+                {
+                    stagedExe = Path.Combine(Path.GetTempPath(), "CustomTaskbar.update.exe");
+                }
+
+                using (var resp = await Http.GetAsync(downloadUrl, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
+                {
+                    resp.EnsureSuccessStatusCode();
+                    using var src = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
+                    using var dst = new FileStream(stagedExe, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
+                    await src.CopyToAsync(dst).ConfigureAwait(false);
+                }
+
+                var fi = new FileInfo(stagedExe);
+                if (!fi.Exists || fi.Length < 1024 * 1024)
+                {
+                    try { File.Delete(stagedExe); } catch { }
+                    Interlocked.Exchange(ref _installing, 0);
+                    return false;
+                }
+
+                string cmdPath = Path.Combine(Path.GetTempPath(), $"customtaskbar_upd_{Environment.ProcessId}.cmd");
+                string script =
+                    "@echo off\r\n" +
+                    "setlocal\r\n" +
+                    "set /a tries=0\r\n" +
+                    ":waitproc\r\n" +
+                    "set /a tries+=1\r\n" +
+                    "if %tries% GTR 25 goto copyfile\r\n" +
+                    $"tasklist /FI \"PID eq {Environment.ProcessId}\" 2>nul | find \"{Environment.ProcessId}\" >nul\r\n" +
+                    "if not errorlevel 1 (\r\n" +
+                    "  timeout /t 1 /nobreak >nul\r\n" +
+                    "  goto waitproc\r\n" +
+                    ")\r\n" +
+                    ":copyfile\r\n" +
+                    "timeout /t 1 /nobreak >nul\r\n" +
+                    "for /L %%i in (1,1,6) do (\r\n" +
+                    $"  copy /y \"{stagedExe}\" \"{currentExe}\" >nul 2>nul && goto launch\r\n" +
+                    "  timeout /t 1 /nobreak >nul\r\n" +
+                    ")\r\n" +
+                    "goto cleanup\r\n" +
+                    ":launch\r\n" +
+                    $"del /f /q \"{stagedExe}\" >nul 2>nul\r\n" +
+                    $"start \"\" \"{currentExe}\"\r\n" +
+                    ":cleanup\r\n" +
+                    "del /f /q \"%~f0\" >nul 2>nul\r\n";
+
+                File.WriteAllText(cmdPath, script, System.Text.Encoding.Default);
+
+                Process.Start(new ProcessStartInfo("cmd.exe", $"/c \"\"{cmdPath}\"\"")
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false
+                });
+
+                Application.Current?.Dispatcher?.Invoke(() =>
+                {
+                    TaskbarHost.BeginShutdown();
+                    SystemTaskbar.Restore();
+                    Application.Current.Shutdown();
+                });
+                return true;
+            }
+            catch (Exception ex)
+            {
+                App.Log("update install error: " + ex);
+                Interlocked.Exchange(ref _installing, 0);
+                return false;
+            }
+        }
+
+        private static Version ParseVersion(string tag)
+        {
+            if (string.IsNullOrWhiteSpace(tag)) return null;
+            string s = tag.Trim().TrimStart('v', 'V');
+            int dash = s.IndexOf('-');
+            if (dash > 0) s = s.Substring(0, dash);
+            if (!Version.TryParse(s, out var v)) return null;
+            return Normalize(v);
+        }
+
+        private static Version Normalize(Version v) =>
+            new(Math.Max(0, v.Major), Math.Max(0, v.Minor), Math.Max(0, v.Build), Math.Max(0, v.Revision));
+    }
+}

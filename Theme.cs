@@ -7,6 +7,23 @@ using Microsoft.Win32;
 
 namespace CustomTaskbar
 {
+    public class WorkspaceProfile
+    {
+        public string Name { get; set; } = "Default";
+        public List<string> Pinned { get; set; } = new();
+    }
+
+    public class MonitorConfig
+    {
+        public int? Height { get; set; }
+        public int? FloatingMargin { get; set; }
+        public int? CornerRadius { get; set; }
+        public bool? AutoHide { get; set; }
+        public bool? ShowTray { get; set; }
+        public bool? ShowWidgets { get; set; }
+        public string AppsMode { get; set; }
+    }
+
     /// <summary>All settings (saved to %APPDATA%\CustomTaskbar\theme.json).</summary>
     public class Theme
     {
@@ -43,6 +60,8 @@ namespace CustomTaskbar
         public string FontFamily { get; set; } = "Segoe UI";
         public double FontSize { get; set; } = 12;
         public bool Animations { get; set; } = true;
+        public bool DockMagnification { get; set; } = false;
+        public double DockScale { get; set; } = 1.45;
         /// <summary>Special seasonal/event theme overlay: None, NewYear.</summary>
         public string EventEffect { get; set; } = "None";
 
@@ -52,6 +71,12 @@ namespace CustomTaskbar
         public bool ShowOnAllDisplays { get; set; } = true;
         /// <summary>All, MainAndWindow, WindowOnly.</summary>
         public string MultiMonitorAppsMode { get; set; } = "All";
+        public Dictionary<string, MonitorConfig> MonitorConfigs { get; set; } = new();
+
+        // ---------- Layout Zones (Drag & Drop editor) ----------
+        public List<string> ZoneLeft { get; set; } = new() { "Apps" };
+        public List<string> ZoneCenter { get; set; } = new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Plugins" };
+        public List<string> ZoneRight { get; set; } = new() { "Tray", "Quick", "Clock" };
 
         // ---------- Elements ----------
         public bool ShowWidgets { get; set; } = false;
@@ -63,10 +88,25 @@ namespace CustomTaskbar
         public bool ShowDate { get; set; } = true;
         public bool ShowSeconds { get; set; } = false;
         public bool ShowBell { get; set; } = false;
+        public bool ShowNotificationCount { get; set; } = true;
         public bool ShowDesktopButton { get; set; } = true;
         public bool ShowToggleButton { get; set; } = true;
         public string ClockFormat { get; set; } = "HH:mm";
         public string DateFormat { get; set; } = "dd.MM.yyyy";
+
+        // ---------- Popups & Workspaces ----------
+        public bool CustomClockFlyout { get; set; } = true;
+        public bool CustomQuickSettings { get; set; } = true;
+        public string SelectedVpnPath { get; set; } = "";
+        public List<string> CustomVpnApps { get; set; } = new();
+        public bool WinNumberShortcuts { get; set; } = true;
+        public string PreviewStyle { get; set; } = "Default";
+        public bool GameModeThrottle { get; set; } = true;
+        public string ActiveWorkspace { get; set; } = "Default";
+        public List<WorkspaceProfile> Workspaces { get; set; } = new();
+        public List<string> PromotedTray { get; set; } = new();
+        public List<string> HiddenTray { get; set; } = new();
+        public List<string> StartPinnedFolders { get; set; } = new();
 
         // ---------- Behaviour ----------
         public bool Previews { get; set; } = true;
@@ -84,6 +124,7 @@ namespace CustomTaskbar
         /// <summary>Copy the button order from the Windows taskbar every start (off after you drag icons yourself).</summary>
         public bool SyncOrderWithWindows { get; set; } = true;
         public bool AutoStart { get; set; } = false;
+        public bool AutoUpdate { get; set; } = true;
 
         // ---------- Start & search ----------
         /// <summary>Our own Start menu instead of Windows' (button, corner and Win key).</summary>
@@ -122,12 +163,26 @@ namespace CustomTaskbar
             Language = from.Language;
             ShowOnAllDisplays = from.ShowOnAllDisplays;
             MultiMonitorAppsMode = from.MultiMonitorAppsMode;
+            AutoUpdate = from.AutoUpdate;
+            MonitorConfigs = from.MonitorConfigs ?? new();
+            ZoneLeft = from.ZoneLeft ?? new() { "Apps" };
+            ZoneCenter = from.ZoneCenter ?? new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Plugins" };
+            ZoneRight = from.ZoneRight ?? new() { "Tray", "Quick", "Clock" };
+            Workspaces = from.Workspaces ?? new();
+            ActiveWorkspace = from.ActiveWorkspace ?? "Default";
+            StartPinnedFolders = from.StartPinnedFolders ?? new();
+            SelectedVpnPath = from.SelectedVpnPath ?? "";
+            CustomVpnApps = from.CustomVpnApps ?? new();
         }
 
         // ---------- Widgets ----------
         public bool WidgetMedia { get; set; } = false;
         public bool WidgetStats { get; set; } = false;
         public bool WidgetNetSpeed { get; set; } = false;
+        public bool WidgetWeather { get; set; } = true;
+        public string WeatherCity { get; set; } = "";
+        public bool WidgetPomodoro { get; set; } = false;
+        public bool WidgetWorkspace { get; set; } = false;
 
         // ---------- Data ----------
         /// <summary>Button names in display order (copied from Windows, then changed by dragging).</summary>
@@ -366,6 +421,7 @@ namespace CustomTaskbar
             DragReorder = d.DragReorder;
             SyncOrderWithWindows = d.SyncOrderWithWindows;
             AutoStart = d.AutoStart;
+            AutoUpdate = d.AutoUpdate;
 
             // Start & search
             CustomStart = d.CustomStart;

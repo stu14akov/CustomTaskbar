@@ -143,6 +143,8 @@ namespace CustomTaskbar
             bool classic = T.ButtonStyle == "Classic";
             Resources["TileCorner"] = new CornerRadius(island ? 18 : classic ? 0 : 4);
             Resources["CardCorner"] = new CornerRadius(island ? 22 : classic ? 0 : 8);
+            Resources["OuterCorner"] = new CornerRadius(island ? 28 : classic ? 0 : 8);
+            Resources["SBorder"] = new SolidColorBrush(Surface.ThemeBorder(T, minAlpha: 0x2A));
             if (island && !light)
             {
                 Resources["SSearch"] = new SolidColorBrush(Color.FromRgb(0x1A, 0x1A, 0x1A));
@@ -226,13 +228,15 @@ namespace CustomTaskbar
 
             // Size and place by the monitor of the bar that opens Start.
             int barX = bar.Left + (bar.Right - bar.Left) / 2;
-            var monitor = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(barX, bar.Top - 1)).Bounds;
-            double scale = Native.DpiScaleAt(barX, bar.Top - 1); if (scale <= 0) scale = 1;
-            int w = Math.Min((int)(Width * scale), monitor.Width);
-            int h = Math.Min((int)(Height * scale), Math.Max(1, bar.Top - monitor.Top - (int)(24 * scale)));
+            var monitor = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(barX, Math.Max(0, bar.Top - 1))).Bounds;
+            double scale = Native.DpiScaleAt(barX, Math.Max(0, bar.Top - 1)); if (scale <= 0) scale = 1;
+            int w = Math.Min((int)(Width * scale), Math.Max(1, monitor.Width - (int)(16 * scale)));
+            int h = Math.Min((int)(Height * scale), Math.Max(1, bar.Top - monitor.Top - (int)(20 * scale)));
             bool center = T.StartPosition == "Center" || (T.StartPosition == "Auto" && barCentered);
-            _x = center ? bar.Left + (bar.Right - bar.Left - w) / 2 : bar.Left + (int)(12 * scale);
-            _finalY = bar.Top - h - (int)(12 * scale);
+            int rawX = center ? bar.Left + (bar.Right - bar.Left - w) / 2 : bar.Left + (int)(12 * scale);
+            int minX = monitor.Left + (int)(8 * scale);
+            _x = Math.Clamp(rawX, minX, Math.Max(minX, monitor.Right - w - (int)(8 * scale)));
+            _finalY = Math.Max(monitor.Top + (int)(8 * scale), bar.Top - h - (int)(12 * scale));
 
             Show();
             ForceForeground();
@@ -473,6 +477,119 @@ namespace CustomTaskbar
                 var tile = MakeTile(pin, NameOf(pin));
                 PinnedGrid.Children.Add(tile);
             }
+            BuildPinnedFolders();
+        }
+
+        private void BuildPinnedFolders()
+        {
+            if (PinnedFoldersPanel == null) return;
+            PinnedFoldersPanel.Children.Clear();
+            var folders = T.StartPinnedFolders ?? new();
+            if (folders.Count == 0)
+            {
+                folders = new System.Collections.Generic.List<string>
+                {
+                    Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"),
+                    Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+                }.Where(Directory.Exists).ToList();
+            }
+
+            foreach (var dir in folders)
+            {
+                if (!Directory.Exists(dir)) continue;
+                var row = new StackPanel { Orientation = Orientation.Horizontal };
+                row.Children.Add(new TextBlock
+                {
+                    Text = "",
+                    FontFamily = (FontFamily)Application.Current.Resources["IconFont"],
+                    FontSize = 14,
+                    Margin = new Thickness(0, 0, 6, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                row.Children.Add(new TextBlock { Text = Path.GetFileName(dir.TrimEnd('\\')) is { Length: > 0 } n ? n : dir, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+                var btn = new Button
+                {
+                    Content = row,
+                    Style = (Style)Resources["Tile"],
+                    Padding = new Thickness(10, 6, 10, 6),
+                    Margin = new Thickness(4, 2, 4, 2),
+                    ToolTip = dir
+                };
+                string path = dir;
+                btn.Click += (_, _) => { HideMenu(); Launch(path); };
+                AttachFileDrag(btn, path);
+                var cm = new ContextMenu();
+                var unpin = new MenuItem { Header = "Убрать папку" };
+                unpin.Click += (_, _) =>
+                {
+                    if (T.StartPinnedFolders.Count == 0) T.StartPinnedFolders.AddRange(folders);
+                    T.StartPinnedFolders.RemoveAll(f => string.Equals(f, path, StringComparison.OrdinalIgnoreCase));
+                    T.Save();
+                    BuildPinnedFolders();
+                };
+                cm.Items.Add(unpin);
+                btn.ContextMenu = cm;
+                PinnedFoldersPanel.Children.Add(btn);
+            }
+        }
+
+        private void Pinned_Drop(object sender, DragEventArgs e)
+        {
+            if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+            if (e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
+            bool folderChanged = false, pinChanged = false;
+            foreach (var f in files)
+            {
+                if (Directory.Exists(f))
+                {
+                    if (!T.StartPinnedFolders.Contains(f, StringComparer.OrdinalIgnoreCase))
+                    {
+                        T.StartPinnedFolders.Add(f);
+                        folderChanged = true;
+                    }
+                }
+                else if (File.Exists(f) && !T.StartPinned.Contains(f, StringComparer.OrdinalIgnoreCase))
+                {
+                    T.StartPinned.Add(f);
+                    T.StartSyncWithWindows = false;
+                    pinChanged = true;
+                }
+            }
+            if (folderChanged || pinChanged) { T.Save(); BuildPinned(); }
+        }
+
+        private void PinnedFolders_Drop(object sender, DragEventArgs e)
+        {
+            if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+            if (e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
+            bool changed = false;
+            foreach (var f in files.Where(Directory.Exists))
+            {
+                if (!T.StartPinnedFolders.Contains(f, StringComparer.OrdinalIgnoreCase))
+                {
+                    T.StartPinnedFolders.Add(f);
+                    changed = true;
+                }
+            }
+            if (changed) { T.Save(); BuildPinnedFolders(); }
+        }
+
+        private Point _dragOrigin;
+        private void AttachFileDrag(UIElement el, string path)
+        {
+            el.PreviewMouseLeftButtonDown += (_, e) => _dragOrigin = e.GetPosition(this);
+            el.MouseMove += (_, e) =>
+            {
+                if (e.LeftButton != MouseButtonState.Pressed) return;
+                Point cur = e.GetPosition(this);
+                if (Math.Abs(cur.X - _dragOrigin.X) < 6 && Math.Abs(cur.Y - _dragOrigin.Y) < 6) return;
+                if (File.Exists(path) || Directory.Exists(path))
+                {
+                    try { DragDrop.DoDragDrop(el, new DataObject(DataFormats.FileDrop, new[] { path }), DragDropEffects.Copy | DragDropEffects.Link); }
+                    catch { }
+                }
+            };
         }
 
         private Button MakeTile(string target, string name)
@@ -491,6 +608,7 @@ namespace CustomTaskbar
             var b = new Button { Content = panel, Style = (Style)Resources["Tile"], Height = 90, ToolTip = name,
                                  VerticalContentAlignment = VerticalAlignment.Top };
             b.Click += (_, _) => { HideMenu(); Launch(target); };
+            if (!target.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)) AttachFileDrag(b, target);
             b.ContextMenu = AppMenu(target, name);
             return b;
         }
@@ -629,6 +747,7 @@ namespace CustomTaskbar
                 HorizontalContentAlignment = HorizontalAlignment.Left
             };
             b.Click += (_, _) => { HideMenu(); Launch(path); };
+            AttachFileDrag(b, path);
             return b;
         }
 
@@ -866,6 +985,34 @@ namespace CustomTaskbar
 
             var results = new List<ResultEntry>();
             string lq = q.ToLowerInvariant();
+
+            // 1. Быстрые команды (>)
+            if (q.StartsWith(">"))
+            {
+                AddLauncherCommands(q.Substring(1).Trim(), results);
+                ResultsList.ItemsSource = results;
+                if (results.Count > 0) ResultsList.SelectedIndex = 0;
+                return;
+            }
+
+            // 2. Встроенный калькулятор (= или математическое выражение)
+            string mathExpr = q.StartsWith("=") ? q.Substring(1).Trim() : q;
+            bool looksLikeMath = q.StartsWith("=") ||
+                (mathExpr.Any(char.IsDigit) && mathExpr.IndexOfAny(new[] { '+', '-', '*', '/', '^', '%' }) >= 0);
+            if (looksLikeMath && TryEvalMath(mathExpr, out double calcVal))
+            {
+                string valStr = double.IsInteger(calcVal)
+                    ? ((long)calcVal).ToString()
+                    : calcVal.ToString("G10", System.Globalization.CultureInfo.InvariantCulture);
+                results.Add(new ResultEntry
+                {
+                    Title = $"= {valStr}",
+                    Subtitle = "Калькулятор · Нажмите чтобы скопировать",
+                    Glyph = "",
+                    Run = () => { try { Clipboard.SetText(valStr); } catch { } }
+                });
+            }
+
             string appSub = Lang.Get("Start_ResApp");
             string setSub = Lang.Get("Start_ResSettings");
             string sysSub = Lang.Get("Start_ResSysSettings");
@@ -935,6 +1082,125 @@ namespace CustomTaskbar
                     });
                 });
             }
+        }
+
+        private void AddLauncherCommands(string cmd, List<ResultEntry> results)
+        {
+            string l = cmd.ToLowerInvariant();
+            if (l.StartsWith("kill"))
+            {
+                string target = cmd.Length > 4 ? cmd.Substring(4).Trim() : "";
+                foreach (var p in Process.GetProcesses()
+                    .Where(p => string.IsNullOrEmpty(target) || p.ProcessName.Contains(target, StringComparison.OrdinalIgnoreCase))
+                    .OrderByDescending(p => { try { return p.WorkingSet64; } catch { return 0; } })
+                    .Take(8))
+                {
+                    string pname = p.ProcessName;
+                    int pid = p.Id;
+                    results.Add(new ResultEntry
+                    {
+                        Title = $"kill {pname} (PID {pid})",
+                        Subtitle = "Завершить процесс",
+                        Glyph = "",
+                        Run = () => { try { Process.GetProcessById(pid).Kill(); } catch { } }
+                    });
+                }
+                return;
+            }
+
+            var cmds = new (string name, string desc, string glyph, Action run)[]
+            {
+                ("restart", "Перезагрузить компьютер", "", () => Process.Start(new ProcessStartInfo("shutdown", "/r /t 0") { CreateNoWindow = true, UseShellExecute = false })),
+                ("shutdown", "Выключить компьютер", "", () => Process.Start(new ProcessStartInfo("shutdown", "/s /t 0") { CreateNoWindow = true, UseShellExecute = false })),
+                ("sleep", "Перевести ПК в спящий режим", "", () => SetSuspendState(false, false, false)),
+                ("lock", "Заблокировать экран", "", () => LockWorkStation()),
+                ("settings", "Открыть параметры CustomTaskbar", "", () => _owner.OpenSettings()),
+                ("plugins", "Открыть папку plugins/", "", () => Process.Start(new ProcessStartInfo(PluginHost.PluginsFolder) { UseShellExecute = true })),
+                ("kill <имя>", "Завершить процесс (введите имя после >kill )", "", () => { })
+            };
+            foreach (var c in cmds.Where(x => string.IsNullOrEmpty(l) || x.name.Contains(l)))
+                results.Add(new ResultEntry { Title = ">" + c.name, Subtitle = c.desc, Glyph = c.glyph, Run = c.run });
+        }
+
+        private static bool TryEvalMath(string expr, out double result)
+        {
+            result = 0;
+            if (string.IsNullOrWhiteSpace(expr)) return false;
+            try
+            {
+                string s = expr.Replace(',', '.').Replace(" ", "");
+                int idx = 0;
+                double ParseExpr()
+                {
+                    double v = ParseTerm();
+                    while (idx < s.Length && (s[idx] == '+' || s[idx] == '-'))
+                    {
+                        char op = s[idx++];
+                        double r = ParseTerm();
+                        v = op == '+' ? v + r : v - r;
+                    }
+                    return v;
+                }
+                double ParseTerm()
+                {
+                    double v = ParsePower();
+                    while (idx < s.Length && (s[idx] == '*' || s[idx] == '/' || s[idx] == '%'))
+                    {
+                        char op = s[idx++];
+                        double r = ParsePower();
+                        v = op == '*' ? v * r : op == '/' ? v / r : v % r;
+                    }
+                    return v;
+                }
+                double ParsePower()
+                {
+                    double v = ParseUnary();
+                    if (idx < s.Length && s[idx] == '^') { idx++; v = Math.Pow(v, ParsePower()); }
+                    return v;
+                }
+                double ParseUnary()
+                {
+                    if (idx < s.Length && s[idx] == '-') { idx++; return -ParseUnary(); }
+                    if (idx < s.Length && s[idx] == '+') { idx++; return ParseUnary(); }
+                    return ParseAtom();
+                }
+                double ParseAtom()
+                {
+                    if (idx < s.Length && s[idx] == '(')
+                    {
+                        idx++;
+                        double v = ParseExpr();
+                        if (idx >= s.Length || s[idx] != ')') throw new Exception();
+                        idx++;
+                        return v;
+                    }
+                    if (idx < s.Length && char.IsLetter(s[idx]))
+                    {
+                        int st = idx;
+                        while (idx < s.Length && char.IsLetter(s[idx])) idx++;
+                        string fn = s.Substring(st, idx - st).ToLowerInvariant();
+                        if (fn == "pi") return Math.PI;
+                        if (fn == "e") return Math.E;
+                        double arg = ParseAtom();
+                        return fn switch
+                        {
+                            "sqrt" => Math.Sqrt(arg),
+                            "sin" => Math.Sin(arg),
+                            "cos" => Math.Cos(arg),
+                            "abs" => Math.Abs(arg),
+                            "round" => Math.Round(arg),
+                            _ => throw new Exception()
+                        };
+                    }
+                    int start = idx;
+                    while (idx < s.Length && (char.IsDigit(s[idx]) || s[idx] == '.')) idx++;
+                    if (start == idx) throw new Exception();
+                    return double.Parse(s.Substring(start, idx - start), System.Globalization.CultureInfo.InvariantCulture);
+                }
+                result = ParseExpr();
+                return idx == s.Length && !double.IsNaN(result) && !double.IsInfinity(result);
+            }
+            catch { return false; }
         }
 
         private static int Score(string name, string q)

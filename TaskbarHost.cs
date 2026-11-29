@@ -41,7 +41,24 @@ namespace CustomTaskbar
             WinKeyHook.WinPressedAlone += () =>
                 Application.Current?.Dispatcher.BeginInvoke(() =>
                     (BarUnderCursor() ?? Primary)?.OpenStart(search: false));
+            WinKeyHook.WinNumberPressed += n =>
+                Application.Current?.Dispatcher.BeginInvoke(() =>
+                    (BarUnderCursor() ?? Primary)?.ActivateSlot(n - 1));
             WinKeyHook.Install();
+            Updater.StartAutoCheckIfEnabled();
+        }
+
+        public static void UpdateGameMode()
+        {
+            bool anyFullscreen = Theme?.GameModeThrottle == true && _bars.Any(b => b.IsFullscreenHidden);
+            TelemetryService.SetFullscreenMode(anyFullscreen);
+            foreach (var b in _bars) b.SetGameModeThrottle(anyFullscreen);
+        }
+
+        public static void ReloadPlugins()
+        {
+            PluginHost.LoadAll(force: true);
+            foreach (var b in _bars) b.LoadPluginsUi();
         }
 
         public static void ScheduleSync()

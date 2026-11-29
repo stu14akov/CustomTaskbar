@@ -31,7 +31,9 @@ namespace CustomTaskbar
         private static bool _winDown, _combo;
 
         public static bool Enabled { get; set; }
+        public static bool NumberShortcutsEnabled { get; set; }
         public static event Action WinPressedAlone;
+        public static event Action<int> WinNumberPressed;
 
         public static void Install()
         {
@@ -81,6 +83,12 @@ namespace CustomTaskbar
                 }
                 else if (_winDown && down && vk != VK_MASK)
                 {
+                    if (NumberShortcutsEnabled && vk >= 0x31 && vk <= 0x39)
+                    {
+                        _combo = true;
+                        WinNumberPressed?.Invoke(vk - 0x30);
+                        return (IntPtr)1;
+                    }
                     _combo = true; // Win+something: leave to Windows
                 }
             }

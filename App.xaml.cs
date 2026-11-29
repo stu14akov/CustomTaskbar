@@ -25,40 +25,34 @@ namespace CustomTaskbar
 
         protected override void OnStartup(StartupEventArgs e)
         {
-            // "CustomTaskbar.exe --restore" brings back the system taskbar if something went wrong.
             if (e.Args.Length > 0 && e.Args[0] == "--restore")
             {
                 SystemTaskbar.Restore();
-                Shutdown();
+                Environment.Exit(0);
                 return;
             }
-
             if (e.Args.Length > 0 && e.Args[0] == "--thumbbar-test")
             {
                 ThumbTest.Run();
-                Shutdown();
+                Environment.Exit(0);
                 return;
             }
-
             if (e.Args.Length > 1 && e.Args[0] == "--icon-test")
             {
                 try { IconTest.Run(e.Args[1]); } catch (Exception ex) { Log("icon-test: " + ex); }
-                Shutdown();
+                Environment.Exit(0);
                 return;
             }
-
-            // Watchdog: waits for the main process to end in ANY way (crash, kill, logoff)
-            // and then gives the Windows taskbar back.
             if (e.Args.Length > 1 && e.Args[0] == "--watchdog" && int.TryParse(e.Args[1], out int pid))
             {
                 try { Process.GetProcessById(pid).WaitForExit(); } catch { }
                 SystemTaskbar.Restore();
-                Shutdown();
+                Environment.Exit(0);
                 return;
             }
 
             _mutex = new Mutex(true, "CustomTaskbar_SingleInstance", out bool isNew);
-            if (!isNew) { Shutdown(); return; }
+            if (!isNew) { Environment.Exit(0); return; }
 
             StartWatchdog();
 

@@ -221,6 +221,7 @@ namespace CustomTaskbar
 
         private IntPtr _hwnd;
         private readonly Grid _root = new();
+        private readonly Border _outerBorder = new() { BorderThickness = new Thickness(1) };
         private readonly StackPanel _row = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(Outer) };
         private readonly List<(IntPtr thumb, FrameworkElement body, Native.SIZE size)> _thumbs = new();
         private readonly DispatcherTimer _peekTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
@@ -228,18 +229,22 @@ namespace CustomTaskbar
         private DateTime _animStart;
         private int _finalY;
         private IntPtr _peekTarget;
-        private bool _peeking, _dark = true, _backdrop;
-        private double _lastScale = 1;
+        private bool _peeking, _dark = true;
+        private double _lastScale = 1, _cardRadius = 6;
         private byte _lastThumbOpacity = 255;
+        private Theme _theme = new();
         private Brush _fg = Brushes.White;
         private Brush _hover = new SolidColorBrush(Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF));
-        private Brush _solidBg = new SolidColorBrush(Color.FromRgb(0x2C, 0x2C, 0x2C));
+        private Brush _activeBg = new SolidColorBrush(Color.FromArgb(0x20, 0x60, 0xCD, 0xFF));
+        private Brush _cardBorderBrush = new SolidColorBrush(Color.FromArgb(0x78, 0x60, 0xCD, 0xFF));
 
         public bool PeekEnabled { get; set; } = true;
         /// <summary>Window kept visible during the peek (our bar; this preview is owned by it).</summary>
         public IntPtr PeekExclude { get; set; }
         public PeekOverlay Overlay { get; set; }
         public bool Animations { get; set; } = true;
+        public string PreviewStyle { get; set; } = "Default";
+        public Brush AccentBrush { get; set; } = Brushes.DodgerBlue;
         public TaskItem Item { get; private set; }
         public event Action<IntPtr> WindowClicked;
         public event Action<IntPtr> WindowCloseClicked;
@@ -254,7 +259,8 @@ namespace CustomTaskbar
             Background = Brushes.Transparent;
             FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
             FontSize = 12;
-            _root.Children.Add(_row);
+            _outerBorder.Child = _row;
+            _root.Children.Add(_outerBorder);
             Content = _root;
 
             _peekTimer.Tick += (_, _) => { _peekTimer.Stop(); StartPeek(_peekTarget); };
@@ -277,24 +283,30 @@ namespace CustomTaskbar
 
         private void ApplyBackdrop()
         {
-            // Acrylic popup like Windows 11 (build 22621+); solid fallback elsewhere.
-            _backdrop = Environment.OSVersion.Version.Build >= 22621;
-            if (_backdrop)
-            {
-                var src = HwndSource.FromHwnd(_hwnd);
-                if (src?.CompositionTarget != null) src.CompositionTarget.BackgroundColor = Colors.Transparent;
-                Backdrop.Win11Popup(_hwnd, _dark);
-                Background = Brushes.Transparent;
-            }
-            else Background = _solidBg;
+            if (_hwnd == IntPtr.Zero) return;
+            Surface.ApplyPopupSurface(this, _hwnd, _outerBorder, _theme, ensureReadable: false);
+        }
+
+        public void ApplyTheme(Theme t, Brush accentBrush, Brush fgBrush)
+        {
+            _theme = t ?? new Theme();
+            _dark = !_theme.LightTheme;
+            _fg = fgBrush ?? new SolidColorBrush(_dark ? Colors.White : Color.FromRgb(0x1A, 0x1A, 0x1A));
+            var (cardBorder, activeBorder, hoverBg, activeBg) = Surface.CardStyles(_theme);
+            _cardBorderBrush = new SolidColorBrush(cardBorder);
+            _hover = new SolidColorBrush(hoverBg);
+            _activeBg = new SolidColorBrush(activeBg);
+            AccentBrush = accentBrush ?? new SolidColorBrush(activeBorder);
+            _cardRadius = _theme.ButtonStyle switch { "Classic" => 0, "Island" => 10, _ => 6 };
+            ApplyBackdrop();
         }
 
         public void ApplyColors(bool dark, Brush fg)
         {
             _fg = fg;
+            _dark = dark;
             _hover = new SolidColorBrush(dark ? Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x0C, 0, 0, 0));
-            _solidBg = new SolidColorBrush(dark ? Color.FromRgb(0x2C, 0x2C, 0x2C) : Color.FromRgb(0xF3, 0xF3, 0xF3));
-            if (_dark != dark) { _dark = dark; if (_hwnd != IntPtr.Zero) ApplyBackdrop(); }
+            if (_hwnd != IntPtr.Zero) ApplyBackdrop();
         }
 
         private FrameworkElement BuildCard(IntPtr h, string fallbackTitle, ImageSource icon, double bodyW, bool hasLiveThumb, BitmapSource fallbackImage, bool minimized)
@@ -333,7 +345,7 @@ namespace CustomTaskbar
             header.Children.Add(appIcon);
             header.Children.Add(title);
 
-            var body = new Grid { Width = bodyW, Height = ThumbH, Margin = new Thickness(0, 2, 0, 0), ClipToBounds = true };
+            var body = new Grid { Width = bodyW, Height = EffectiveThumbH(), Margin = new Thickness(0, 2, 0, 0), ClipToBounds = true };
             if (!hasLiveThumb)
             {
                 if (fallbackImage != null)
@@ -364,8 +376,8 @@ namespace CustomTaskbar
                     // Стильная карточка-заглушка, если окно было свёрнуто заранее или недоступно для захвата.
                     var placeholderBg = new Border
                     {
-                        CornerRadius = new CornerRadius(4),
-                        Background = new SolidColorBrush(_dark ? Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x0E, 0, 0, 0))
+                        CornerRadius = new CornerRadius(Math.Max(0, _cardRadius - 2)),
+                        Background = _hover
                     };
                     var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
                     var bigIcon = new Image { Source = icon, Width = 42, Height = 42, HorizontalAlignment = HorizontalAlignment.Center };
@@ -391,13 +403,28 @@ namespace CustomTaskbar
             if (toolbar != null) { DockPanel.SetDock(toolbar, Dock.Bottom); panel.Children.Add(toolbar); }
             panel.Children.Add(body);
 
+            bool isFg = h == Native.GetForegroundWindow();
+            Brush baseBorder = isFg ? AccentBrush : _cardBorderBrush;
+            Brush baseBg = isFg ? _activeBg : Brushes.Transparent;
             var card = new Border
             {
-                Child = panel, Padding = new Thickness(CardPad), CornerRadius = new CornerRadius(6),
-                Background = Brushes.Transparent, Margin = new Thickness(0), Tag = body
+                Child = panel, Padding = new Thickness(CardPad), CornerRadius = new CornerRadius(_cardRadius),
+                Background = baseBg, Margin = new Thickness(1), Tag = body,
+                BorderBrush = baseBorder,
+                BorderThickness = new Thickness(isFg ? 1.5 : 1)
             };
-            card.MouseEnter += (_, _) => { card.Background = _hover; close.Visibility = Visibility.Visible; };
-            card.MouseLeave += (_, _) => { card.Background = Brushes.Transparent; close.Visibility = Visibility.Hidden; };
+            card.MouseEnter += (_, _) =>
+            {
+                card.Background = _hover;
+                card.BorderBrush = AccentBrush;
+                close.Visibility = Visibility.Visible;
+            };
+            card.MouseLeave += (_, _) =>
+            {
+                card.Background = baseBg;
+                card.BorderBrush = baseBorder;
+                close.Visibility = Visibility.Hidden;
+            };
             // "Show window full screen" only while resting on the picture itself — not on the edge,
             // the title or the app's buttons (like Windows).
             body.Background = Brushes.Transparent;
@@ -474,6 +501,22 @@ namespace CustomTaskbar
             return false;
         }
 
+        private double EffectiveThumbH() => PreviewStyle switch
+        {
+            "Compact" => 104,
+            "Large" => 176,
+            "Minimal" => 84,
+            _ => ThumbH
+        };
+
+        private (double minW, double maxW) EffectiveWidthRange() => PreviewStyle switch
+        {
+            "Compact" => (116, 196),
+            "Large" => (180, 310),
+            "Minimal" => (110, 170),
+            _ => (MinW, MaxW)
+        };
+
         /// <summary>Shows previews centred above <paramref name="anchorCenterX"/>, bottom at <paramref name="anchorTop"/> (screen px).</summary>
         public void ShowFor(TaskItem item, int anchorCenterX, int anchorTop, IReadOnlyList<IntPtr> windowsOverride = null)
         {
@@ -524,7 +567,9 @@ namespace CustomTaskbar
                         WindowPreviewCache.QueueCapture(h, 4000);
                 }
 
-                double bw = size.cx > 0 && size.cy > 0 ? Math.Clamp(ThumbH * size.cx / size.cy, MinW, MaxW) : 200;
+                var (minW, maxW) = EffectiveWidthRange();
+                double th = EffectiveThumbH();
+                double bw = size.cx > 0 && size.cy > 0 ? Math.Clamp(th * size.cx / size.cy, minW, maxW) : (minW + maxW) / 2;
                 bodies.Add((h, thumb, size, fallback, minimized || cloaked, bw));
             }
 
@@ -551,6 +596,7 @@ namespace CustomTaskbar
             bool animate = Animations && !wasVisible;
             int startY = animate ? _finalY + (int)(10 * scale) : _finalY;
             Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, x, startY, w, hgt, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+            Surface.ApplyOuterClip(_hwnd, _theme, w, hgt);
             byte initAlpha = animate ? (byte)0 : (byte)255;
             _lastThumbOpacity = initAlpha;
             UpdateThumbs(scale, initAlpha);
