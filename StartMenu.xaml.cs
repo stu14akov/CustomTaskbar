@@ -41,8 +41,8 @@ namespace CustomTaskbar
         private readonly DispatcherTimer _anim = new() { Interval = TimeSpan.FromMilliseconds(15) };
         private DateTime _animStart;
         private int _finalY, _x;
-        private IntPtr _prevFg, _mouseHook;
-        private Native.HookProc _mouseProc;
+        private IntPtr _prevFg;
+        private Native.OutsideClickWatcher _outsideWatcher;
         private CancellationTokenSource _searchCts;
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ImageSource> _sharedIcons = new(StringComparer.OrdinalIgnoreCase);
         private static readonly System.Collections.Concurrent.ConcurrentQueue<(Image img, string parsing, int px, Dispatcher disp)> _iconQueue = new();
@@ -66,7 +66,7 @@ namespace CustomTaskbar
             };
             new WindowInteropHelper(this).EnsureHandle();
             Deactivated += (_, _) => HideMenu(restorePrevious: false);
-            Closed += (_, _) => UninstallOutsideMouseHook();
+            Closed += (_, _) => _outsideWatcher?.Stop();
             PreviewKeyDown += (_, e) =>
             {
                 if (e.Key == Key.Escape)
@@ -253,7 +253,8 @@ namespace CustomTaskbar
             bool anim = T.Animations;
             for (int pass = 0; pass < 2; pass++) // second pass: WPF may resize after moving to another DPI
                 Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, _x, anim ? _finalY + (int)(40 * scale) : _finalY, w, h, Native.SWP_SHOWWINDOW);
-            InstallOutsideMouseHook();
+            _outsideWatcher ??= new Native.OutsideClickWatcher(Dispatcher, IsPointInStartOrBar, OnGlobalMouseDownOutside);
+            _outsideWatcher.Start();
             ApplyOuterShape(w, h);
             Root.Opacity = anim ? 0 : 1;
             if (anim) { _animStart = DateTime.Now; _anim.Start(); }
@@ -306,43 +307,15 @@ namespace CustomTaskbar
                 Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
         }
 
-        private void InstallOutsideMouseHook()
+        private bool IsPointInStartOrBar(int x, int y)
         {
-            if (_mouseHook != IntPtr.Zero) return;
-            _mouseProc ??= OutsideMouseCallback;
-            using var mod = Process.GetCurrentProcess().MainModule;
-            _mouseHook = Native.SetWindowsHookEx(14 /*WH_MOUSE_LL*/, _mouseProc, Native.GetModuleHandle(mod.ModuleName), 0);
-        }
-
-        private void UninstallOutsideMouseHook()
-        {
-            if (_mouseHook != IntPtr.Zero)
-            {
-                Native.UnhookWindowsHookEx(_mouseHook);
-                _mouseHook = IntPtr.Zero;
-            }
-        }
-
-        private IntPtr OutsideMouseCallback(int code, IntPtr w, IntPtr l)
-        {
-            const int WM_LBUTTONDOWN = 0x201, WM_RBUTTONDOWN = 0x204, WM_MBUTTONDOWN = 0x207;
-            int msg = (int)w;
-            if (code >= 0 && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN) && IsVisible)
-            {
-                int x = Marshal.ReadInt32(l, 0);
-                int y = Marshal.ReadInt32(l, 4);
-                bool insideStart = _hwnd != IntPtr.Zero && Native.GetWindowRect(_hwnd, out var sr)
-                    && x >= sr.Left && x <= sr.Right && y >= sr.Top && y <= sr.Bottom;
-                if (!insideStart)
-                {
-                    bool onBar = false;
-                    foreach (var b in TaskbarHost.Bars)
-                        if (b.ContainsScreenPoint(x, y)) { onBar = true; break; }
-                    if (!onBar)
-                        Dispatcher.BeginInvoke(() => OnGlobalMouseDownOutside(x, y));
-                }
-            }
-            return Native.CallNextHookEx(_mouseHook, code, w, l);
+            if (!IsVisible) return true;
+            if (_hwnd != IntPtr.Zero && Native.GetWindowRect(_hwnd, out var sr)
+                && x >= sr.Left && x <= sr.Right && y >= sr.Top && y <= sr.Bottom)
+                return true;
+            foreach (var b in TaskbarHost.Bars)
+                if (b.ContainsScreenPoint(x, y)) return true;
+            return false;
         }
 
         private void OnGlobalMouseDownOutside(int x, int y)
@@ -360,7 +333,7 @@ namespace CustomTaskbar
 
         public void HideMenu(bool restorePrevious = false, bool clearPrevious = false)
         {
-            UninstallOutsideMouseHook();
+            _outsideWatcher?.Stop();
             if (!IsVisible) return;
             _anim.Stop();
             _newYear?.Pause();

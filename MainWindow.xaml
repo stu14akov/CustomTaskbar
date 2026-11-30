@@ -389,7 +389,7 @@
                         </TextBlock>
                     </Button>
                     <Popup x:Name="OverflowPopup" PlacementTarget="{Binding ElementName=ChevronButton}" Placement="Top"
-                           StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade" VerticalOffset="-4"
+                           StaysOpen="True" AllowsTransparency="True" PopupAnimation="Fade" VerticalOffset="-4"
                            Closed="Overflow_Closed">
                         <Border x:Name="OverflowBorder" Margin="12" CornerRadius="8" Padding="6" BorderThickness="1">
                             <Border.Effect><DropShadowEffect BlurRadius="16" ShadowDepth="3" Direction="270" Opacity="0.3"/></Border.Effect>

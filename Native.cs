@@ -50,6 +50,8 @@ namespace CustomTaskbar
         [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr h, bool fUnknown);
         [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
         [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int dwProcessId);
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool ChangeWindowMessageFilterEx(IntPtr hWnd, uint msg, uint action, IntPtr changeInfo);
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool ChangeWindowMessageFilter(uint msg, uint flags);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
         [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
@@ -394,6 +396,70 @@ namespace CustomTaskbar
                 return false;
             }, IntPtr.Zero);
             if (next != IntPtr.Zero) SetForegroundWindow(next);
+        }
+
+        public static void ReleaseForegroundIfSelf()
+        {
+            if (!IsSelfForeground()) return;
+            IntPtr prog = FindWindow("Progman", null);
+            if (prog != IntPtr.Zero) SetForegroundWindow(prog);
+        }
+
+        public static bool IsPopupMenuClass(IntPtr h)
+        {
+            if (h == IntPtr.Zero) return false;
+            var sb = new StringBuilder(32);
+            return GetClassName(h, sb, sb.Capacity) > 0 && sb.ToString() == "#32768";
+        }
+
+        /// <summary>Лёгкий временный WH_MOUSE_LL перехватчик кликов вне всплывающего окна/меню.</summary>
+        internal sealed class OutsideClickWatcher : IDisposable
+        {
+            private readonly System.Windows.Threading.Dispatcher _disp;
+            private readonly Func<int, int, bool> _isInside;
+            private readonly Action<int, int> _onOutside;
+            private IntPtr _hook;
+            private HookProc _proc;
+
+            public OutsideClickWatcher(System.Windows.Threading.Dispatcher disp, Func<int, int, bool> isInside, Action<int, int> onOutside)
+            {
+                _disp = disp;
+                _isInside = isInside;
+                _onOutside = onOutside;
+            }
+
+            public void Start()
+            {
+                if (_hook != IntPtr.Zero) return;
+                _proc ??= Callback;
+                using var mod = System.Diagnostics.Process.GetCurrentProcess().MainModule;
+                _hook = SetWindowsHookEx(14 /*WH_MOUSE_LL*/, _proc, GetModuleHandle(mod.ModuleName), 0);
+            }
+
+            public void Stop()
+            {
+                if (_hook != IntPtr.Zero)
+                {
+                    UnhookWindowsHookEx(_hook);
+                    _hook = IntPtr.Zero;
+                }
+            }
+
+            private IntPtr Callback(int code, IntPtr w, IntPtr l)
+            {
+                const int WM_LBUTTONDOWN = 0x201, WM_RBUTTONDOWN = 0x204, WM_MBUTTONDOWN = 0x207;
+                int msg = (int)w;
+                if (code >= 0 && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN))
+                {
+                    int x = Marshal.ReadInt32(l, 0);
+                    int y = Marshal.ReadInt32(l, 4);
+                    if (!_isInside(x, y))
+                        _disp.BeginInvoke(() => _onOutside(x, y));
+                }
+                return CallNextHookEx(_hook, code, w, l);
+            }
+
+            public void Dispose() => Stop();
         }
 
         public static string GetTitle(IntPtr h)

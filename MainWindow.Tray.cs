@@ -62,9 +62,11 @@ namespace CustomTaskbar
         }
 
         private System.Collections.Specialized.NotifyCollectionChangedEventHandler _trayChanged;
+        private Native.OutsideClickWatcher _overflowWatcher;
 
         private void DetachTray()
         {
+            _overflowWatcher?.Stop();
             var area = ShellHost.Manager?.NotificationArea;
             if (area != null && _trayChanged != null) area.TrayIcons.CollectionChanged -= _trayChanged;
         }
@@ -110,7 +112,8 @@ namespace CustomTaskbar
 
             Sync(_pinnedTray, pinned);
             Sync(_overflowTray, overflow);
-            ChevronButton.Visibility = _theme.ShowTray && overflow.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            bool effTray = MonCfg()?.ShowTray ?? _theme.ShowTray;
+            ChevronButton.Visibility = effTray && overflow.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             DumpTray(icons);
         }
 
@@ -137,6 +140,11 @@ namespace CustomTaskbar
 
         private void Chevron_Click(object sender, RoutedEventArgs e)
         {
+            if (OverflowPopup.IsOpen)
+            {
+                OverflowPopup.IsOpen = false;
+                return;
+            }
             // Same look as Start: tinted with the taskbar colour when Windows shows accent on Start/taskbar,
             // or whatever background the bar is customised to.
             var (tint, brush, neutral) = Surface.For(_theme);
@@ -150,9 +158,13 @@ namespace CustomTaskbar
             bool glass = !neutral && tint != null && brush == null; // acrylic-style setting
             OverflowBorder.Margin = new Thickness(glass ? 0 : 12);
             if (glass) { OverflowBorder.Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)); OverflowBorder.Effect = null; }
-            bool open = !OverflowPopup.IsOpen;
-            OverflowPopup.IsOpen = open;
-            if (open && glass)
+            OverflowPopup.IsOpen = true;
+            _overflowWatcher ??= new Native.OutsideClickWatcher(
+                Dispatcher,
+                IsPointInsideOverflowOrChevron,
+                (_, _) => { if (OverflowPopup.IsOpen) OverflowPopup.IsOpen = false; });
+            _overflowWatcher.Start();
+            if (glass)
                 Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
                 {
                     // blur behind the popup itself, clipped to its rounded shape
@@ -164,10 +176,24 @@ namespace CustomTaskbar
                             (int)(OverflowBorder.CornerRadius.TopLeft * s));
                     }
                 });
-            RotateChevron(open);
+            RotateChevron(true);
         }
 
-        private void Overflow_Closed(object sender, EventArgs e) => RotateChevron(false);
+        private bool IsPointInsideOverflowOrChevron(int x, int y)
+        {
+            if (!OverflowPopup.IsOpen) return true;
+            if (IsScreenPointInElement(ChevronButton, x, y)) return true;
+            if (System.Windows.PresentationSource.FromVisual(OverflowBorder) is System.Windows.Interop.HwndSource src
+                && src.Handle != IntPtr.Zero && Native.GetWindowRect(src.Handle, out var r))
+                return x >= r.Left && x <= r.Right && y >= r.Top && y <= r.Bottom;
+            return false;
+        }
+
+        private void Overflow_Closed(object sender, EventArgs e)
+        {
+            _overflowWatcher?.Stop();
+            RotateChevron(false);
+        }
 
         private void RotateChevron(bool open) =>
             ChevronRotate.BeginAnimation(RotateTransform.AngleProperty,
@@ -192,9 +218,42 @@ namespace CustomTaskbar
             catch { }
         }
 
+        private bool _suppressTrayClick;
+
+        private static void PrepareForegroundForTray(TrayIcon icon)
+        {
+            Native.ReleaseForegroundIfSelf();
+            uint trayPid = 0;
+            if (icon?.HWnd is IntPtr h && h != IntPtr.Zero)
+                Native.GetWindowThreadProcessId(h, out trayPid);
+            if (trayPid != 0) Native.AllowSetForegroundWindow((int)trayPid);
+            Native.AllowSetForegroundWindow(-1);
+        }
+
+        private static bool DismissOpenNativeMenu()
+        {
+            IntPtr menu = Native.FindWindow("#32768", null);
+            if (menu != IntPtr.Zero && Native.IsWindowVisible(menu))
+            {
+                Native.PostMessage(menu, 0x001F /*WM_CANCELMODE*/, IntPtr.Zero, IntPtr.Zero);
+                Native.PostMessage(menu, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                return true;
+            }
+            return false;
+        }
+
         private void Tray_MouseDown(object sender, MouseButtonEventArgs e)
         {
             if (IconOf(sender) is not TrayIcon icon) return;
+            _suppressTrayClick = false;
+            if (e.ChangedButton == MouseButton.Left && DismissOpenNativeMenu())
+            {
+                _suppressTrayClick = true;
+                e.Handled = true;
+                return;
+            }
+            UpdatePlacement((FrameworkElement)sender, icon);
+            PrepareForegroundForTray(icon);
             icon.IconMouseDown(e.ChangedButton, MouseHelper.GetCursorPositionParam(),
                 System.Windows.Forms.SystemInformation.DoubleClickTime);
             e.Handled = true;
@@ -224,7 +283,14 @@ namespace CustomTaskbar
                 e.Handled = true;
                 return;
             }
+            if (_suppressTrayClick)
+            {
+                _suppressTrayClick = false;
+                e.Handled = true;
+                return;
+            }
             UpdatePlacement((FrameworkElement)sender, icon);
+            PrepareForegroundForTray(icon);
             icon.IconMouseUp(e.ChangedButton, MouseHelper.GetCursorPositionParam(),
                 System.Windows.Forms.SystemInformation.DoubleClickTime);
             e.Handled = true; // don't open our own context menu

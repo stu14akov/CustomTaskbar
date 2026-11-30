@@ -81,6 +81,10 @@ namespace CustomTaskbar
             InitializeComponent();
             SourceInitialized += OnSourceInitialized;
             Closed += (_, _) => OnBarClosed();
+            PreviewKeyDown += (_, e) =>
+            {
+                if (e.Key == Key.Escape && OverflowPopup.IsOpen) { OverflowPopup.IsOpen = false; e.Handled = true; }
+            };
             _saveTimer.Tick += (_, _) => { _saveTimer.Stop(); try { _theme.Save(); } catch { } };
             _workAreaTimer.Tick += (_, _) => { _workAreaTimer.Stop(); EnsureWorkArea(); };
         }
@@ -863,7 +867,10 @@ namespace CustomTaskbar
                         continue;
                     if ((Native.GetWindowLongPtr(prev, Native.GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) == 0)
                         break;
+                    if (Native.IsPopupMenuClass(prev)) continue;
                     if (Native.GetWindowRect(prev, out var pr)
+                        && (pr.Right - pr.Left) >= _screen.Bounds.Width * 0.75
+                        && (pr.Bottom - pr.Top) >= _screen.Bounds.Height * 0.75
                         && pr.Right > _barRect.Left && pr.Left < _barRect.Right
                         && pr.Bottom > _barRect.Top && pr.Top < _barRect.Bottom)
                     {
@@ -996,6 +1003,7 @@ namespace CustomTaskbar
             _fullscreenHidden = any;
             if (any)
             {
+                OverflowPopup.IsOpen = false;
                 HidePreview();
                 _newYear?.Pause();
                 Native.ShowWindow(_hwnd, Native.SW_HIDE);
@@ -1019,12 +1027,31 @@ namespace CustomTaskbar
             if (_fastTimer.Interval != wanted) _fastTimer.Interval = wanted;
         }
 
+        private static bool IsScreenPointInElement(FrameworkElement el, int x, int y)
+        {
+            if (el == null || !el.IsVisible || el.ActualWidth <= 0 || el.ActualHeight <= 0) return false;
+            try
+            {
+                var tl = el.PointToScreen(new Point(0, 0));
+                var br = el.PointToScreen(new Point(el.ActualWidth, el.ActualHeight));
+                return x >= tl.X && x <= br.X && y >= tl.Y && y <= br.Y;
+            }
+            catch { return false; }
+        }
+
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
             const int WM_MOUSEACTIVATE = 0x0021, WM_DISPLAYCHANGE = 0x7E, WM_DPICHANGED = 0x2E0, WM_HOTKEY = 0x312, WM_SETTINGCHANGE = 0x1A;
 
             if (msg == WM_MOUSEACTIVATE)
             {
+                // Активируем панель только при клике по иконкам приложений (чтобы не ломать фокус треевым меню вроде «Извлечь USB»).
+                bool onTaskList = Native.GetCursorPos(out var pt) && IsScreenPointInElement(TaskList, pt.X, pt.Y);
+                if (!onTaskList)
+                {
+                    handled = true;
+                    return (IntPtr)3; // MA_NOACTIVATE
+                }
                 IntPtr curFg = Native.GetForegroundWindow();
                 IntPtr startHwnd = _start != null ? new WindowInteropHelper(_start).Handle : IntPtr.Zero;
                 if (curFg != IntPtr.Zero && curFg != _hwnd && curFg != startHwnd && !WindowTracker.Ignored.Contains(curFg))
@@ -1079,6 +1106,7 @@ namespace CustomTaskbar
         private void EnterSystemMode()
         {
             _usingSystem = true;
+            OverflowPopup.IsOpen = false;
             HidePreview();
             _newYear?.Pause();
             _autoHideTimer.Stop();
@@ -1113,6 +1141,7 @@ namespace CustomTaskbar
                     }
                     TaskbarHost.UsingSystem = false;
                     foreach (var b in TaskbarHost.Bars.ToList()) b.SwitchToOurs();
+                    ShellHost.RefreshTrayHost();
                 }
             }
             catch (Exception ex)
@@ -1943,6 +1972,7 @@ namespace CustomTaskbar
                 {
                     TaskbarHost.UsingSystem = false;
                     foreach (var b in TaskbarHost.Bars.ToList()) b.SwitchToOurs();
+                    ShellHost.RefreshTrayHost();
                 }
                 _settings?.Reload();
             });
