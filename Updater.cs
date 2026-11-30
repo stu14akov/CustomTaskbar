@@ -32,7 +32,7 @@ namespace CustomTaskbar
         private static HttpClient CreateClient()
         {
             var c = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
-            c.DefaultRequestHeaders.UserAgent.ParseAdd("CustomTaskbar/2.0");
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("CustomTaskbar/2.1");
             c.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
             return c;
         }

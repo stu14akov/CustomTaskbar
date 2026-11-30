@@ -275,7 +275,7 @@ namespace CustomTaskbar
             {
                 _hwnd = new WindowInteropHelper(this).Handle;
                 long ex = Native.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE).ToInt64();
-                Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, (IntPtr)(ex | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE));
+                Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, (IntPtr)(ex | Native.WS_EX_TOOLWINDOW));
                 ApplyBackdrop();
             };
             new WindowInteropHelper(this).EnsureHandle();

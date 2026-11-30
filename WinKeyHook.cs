@@ -98,7 +98,7 @@ namespace CustomTaskbar
         private static INPUT Key(ushort vk, uint flags) => new()
         {
             type = 1, // INPUT_KEYBOARD
-            ki = new KEYBDINPUT { wVk = vk, dwFlags = flags }
+            ki = new KEYBDINPUT { wVk = vk, wScan = (ushort)Native.MapVirtualKey(vk, 0), dwFlags = flags }
         };
     }
 }

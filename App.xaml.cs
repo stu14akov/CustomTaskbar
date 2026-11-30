@@ -50,6 +50,10 @@ namespace CustomTaskbar
                 Environment.Exit(0);
                 return;
             }
+            if (e.Args.Length > 1 && e.Args[0] == "--wait-pid" && int.TryParse(e.Args[1], out int waitPid))
+            {
+                try { Process.GetProcessById(waitPid).WaitForExit(4000); } catch { }
+            }
 
             _mutex = new Mutex(true, "CustomTaskbar_SingleInstance", out bool isNew);
             if (!isNew) { Environment.Exit(0); return; }
@@ -79,6 +83,33 @@ namespace CustomTaskbar
             base.OnStartup(e);
             Lang.ApplyToAppResources();
             TaskbarHost.Start();
+        }
+
+        /// <summary>Перезапускает панель с правами администратора через стандартный запрос UAC Windows.</summary>
+        public static bool RestartAsAdmin()
+        {
+            string exe = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) return false;
+            try
+            {
+                var p = Process.Start(new ProcessStartInfo(exe)
+                {
+                    Arguments = $"--wait-pid {Environment.ProcessId}",
+                    UseShellExecute = true,
+                    Verb = "runas",
+                    WorkingDirectory = Path.GetDirectoryName(exe) ?? ""
+                });
+                if (p == null) return false;
+                try { SystemTaskbar.Restore(); } catch { }
+                try { _mutex?.ReleaseMutex(); _mutex?.Dispose(); _mutex = null; } catch { }
+                Current?.Shutdown();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log("RestartAsAdmin: " + ex.Message);
+                return false;
+            }
         }
 
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]

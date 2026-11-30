@@ -34,6 +34,10 @@ namespace CustomTaskbar
         private PeekOverlay _peek;
         private static SettingsWindow _settings; // one for the whole app
         private bool _usingSystem, _fullscreenHidden;
+        private IntPtr _fgBeforeClick;
+        private DateTime _fgBeforeClickAt, _holdFullscreenBarUntil;
+        private static bool _shownElevatedHint;
+        private static Window _elevatedToast;
         internal bool IsPrimary { get; private set; }
         internal bool IsFullscreenHidden => _fullscreenHidden;
         internal bool QuietClose { get; set; }
@@ -136,7 +140,7 @@ namespace CustomTaskbar
         {
             _hwnd = new WindowInteropHelper(this).Handle;
             long ex = Native.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE).ToInt64();
-            Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, (IntPtr)(ex | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE));
+            Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, (IntPtr)(ex | Native.WS_EX_TOOLWINDOW));
 
             HwndSource.FromHwnd(_hwnd).AddHook(WndProc);
             WindowTracker.Ignored.Add(_hwnd);
@@ -846,9 +850,28 @@ namespace CustomTaskbar
             bool isTopmost = (Native.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;
             if (isTopmost)
             {
-                IntPtr prev = Native.GetWindow(_hwnd, GW_HWNDPREV);
-                if (prev == IntPtr.Zero || (Native.GetWindowLongPtr(prev, Native.GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0)
-                    return; // уже в topmost-слое, не дёргаем DWM каждые 2 секунды
+                bool blockedByForeign = false;
+                uint selfPid = (uint)Environment.ProcessId;
+                IntPtr cur = _hwnd;
+                for (int step = 0; step < 32; step++)
+                {
+                    IntPtr prev = Native.GetWindow(cur, GW_HWNDPREV);
+                    if (prev == IntPtr.Zero) break;
+                    cur = prev;
+                    Native.GetWindowThreadProcessId(prev, out uint pid);
+                    if (pid == selfPid || !Native.IsWindowVisible(prev) || Native.IsIconic(prev) || Native.IsCloaked(prev))
+                        continue;
+                    if ((Native.GetWindowLongPtr(prev, Native.GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) == 0)
+                        break;
+                    if (Native.GetWindowRect(prev, out var pr)
+                        && pr.Right > _barRect.Left && pr.Left < _barRect.Right
+                        && pr.Bottom > _barRect.Top && pr.Top < _barRect.Bottom)
+                    {
+                        blockedByForeign = true;
+                        break;
+                    }
+                }
+                if (!blockedByForeign) return;
             }
             Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, 0x1 | 0x2 | Native.SWP_NOACTIVATE);
         }
@@ -911,10 +934,21 @@ namespace CustomTaskbar
         {
             var apps = ShellHost.Manager?.FullScreenHelper?.FullScreenApps?.ToList();
             if (apps == null) return false;
-            return apps.Any(a =>
+            bool onScreen = apps.Any(a =>
                 (a.screen == null || a.screen.IsVirtualScreen ||
                  string.Equals(a.screen.DeviceName, _device, StringComparison.OrdinalIgnoreCase))
                 && IsTrueFullscreenApp(a.hWnd));
+            if (!onScreen) return false;
+
+            IntPtr fg = Native.GetForegroundWindow();
+            if (fg != IntPtr.Zero && fg != _hwnd && !WindowTracker.Ignored.Contains(fg)
+                && !IsTrueFullscreenApp(fg) && !Native.IsDesktopShellWindow(fg))
+            {
+                string fgDev = Native.MonitorDeviceForWindow(fg);
+                if (string.Equals(fgDev, _device, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+            return true;
         }
 
         private bool IsTrueFullscreenApp(IntPtr h)
@@ -929,10 +963,35 @@ namespace CustomTaskbar
             return true;
         }
 
+        internal bool ContainsScreenPoint(int x, int y) =>
+            _hwnd != IntPtr.Zero && !_fullscreenHidden && Native.IsWindowVisible(_hwnd)
+            && Native.GetWindowRect(_hwnd, out var r)
+            && x >= r.Left && x <= r.Right && y >= r.Top && y <= r.Bottom;
+
+        internal void HoldBarForClick()
+        {
+            _holdFullscreenBarUntil = DateTime.UtcNow.AddMilliseconds(700);
+            var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(750) };
+            t.Tick += (_, _) => { t.Stop(); if (!_closed && DateTime.UtcNow >= _holdFullscreenBarUntil) UpdateFullscreen(); };
+            t.Start();
+        }
+
+        internal void OnStartClosedNow()
+        {
+            foreach (var b in TaskbarHost.Bars) b.UpdateFullscreen();
+        }
+
+        internal void OnStartClosed() => Dispatcher.BeginInvoke(OnStartClosedNow);
+
         private void UpdateFullscreen()
         {
             if (_closed || _usingSystem || _hwnd == IntPtr.Zero) return;
-            bool any = _theme.HideOnFullscreen && HasFullscreenApp();
+            bool popupOpen = (_start?.IsVisible ?? false) || (_quickPopup?.IsVisible ?? false)
+                || (_calendarPopup?.IsVisible ?? false) || OverflowPopup.IsOpen
+                || (BarMenu?.IsOpen ?? false) || (_preview?.IsVisible ?? false)
+                || DateTime.UtcNow < _holdFullscreenBarUntil;
+            bool any = _theme.HideOnFullscreen && !popupOpen && HasFullscreenApp();
+            if (!any && !_theme.HideOnFullscreen) KeepOnTop();
             if (any == _fullscreenHidden) return;
             _fullscreenHidden = any;
             if (any)
@@ -943,8 +1002,11 @@ namespace CustomTaskbar
             }
             else
             {
+                bool autoHide = MonCfg()?.AutoHide ?? _theme.AutoHide;
+                if (autoHide && popupOpen) _autoShown = true;
+                else if (autoHide) { _autoShown = false; _autoY = -1; }
                 Native.ShowWindow(_hwnd, Native.SW_SHOWNA);
-                if (MonCfg()?.AutoHide ?? _theme.AutoHide) { _autoShown = false; _autoY = -1; PositionBar(); }
+                if (autoHide) PositionBar();
                 KeepOnTop();
                 UpdateEventEffect();
             }
@@ -959,9 +1021,23 @@ namespace CustomTaskbar
 
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            const int WM_DISPLAYCHANGE = 0x7E, WM_DPICHANGED = 0x2E0, WM_HOTKEY = 0x312, WM_SETTINGCHANGE = 0x1A;
+            const int WM_MOUSEACTIVATE = 0x0021, WM_DISPLAYCHANGE = 0x7E, WM_DPICHANGED = 0x2E0, WM_HOTKEY = 0x312, WM_SETTINGCHANGE = 0x1A;
 
-            if (msg == WM_HOTKEY && wParam.ToInt32() == HotkeyId) { Dispatcher.BeginInvoke(Toggle); handled = true; }
+            if (msg == WM_MOUSEACTIVATE)
+            {
+                IntPtr curFg = Native.GetForegroundWindow();
+                IntPtr startHwnd = _start != null ? new WindowInteropHelper(_start).Handle : IntPtr.Zero;
+                if (curFg != IntPtr.Zero && curFg != _hwnd && curFg != startHwnd && !WindowTracker.Ignored.Contains(curFg))
+                {
+                    _fgBeforeClick = curFg;
+                    _fgBeforeClickAt = DateTime.UtcNow;
+                }
+                else if (curFg == startHwnd && _start?.IsVisible == true)
+                {
+                    _fgBeforeClick = IntPtr.Zero;
+                }
+            }
+            else if (msg == WM_HOTKEY && wParam.ToInt32() == HotkeyId) { Dispatcher.BeginInvoke(Toggle); handled = true; }
             else if (msg == WM_DISPLAYCHANGE)
                 Dispatcher.BeginInvoke(TaskbarHost.ScheduleSync);
             else if (msg == WM_DPICHANGED && !_usingSystem)
@@ -1277,16 +1353,16 @@ namespace CustomTaskbar
             var item = _barItems[index];
             if (!item.IsRunning)
             {
-                if (item.Master.IsRunning) WindowTracker.ActivateWindow(item.Master.Hwnd);
+                if (item.Master.IsRunning) ActivateTargetWindow(item.Master.Hwnd, item.Master.AppName, IntPtr.Zero);
                 else WindowTracker.Launch(item.Master);
                 return;
             }
             IntPtr fg = Native.GetForegroundWindow();
             int curIdx = item.Windows.IndexOf(fg);
             if (curIdx >= 0 && item.Windows.Count > 1)
-                WindowTracker.ActivateWindow(item.Windows[(curIdx + 1) % item.Windows.Count]);
+                ActivateTargetWindow(item.Windows[(curIdx + 1) % item.Windows.Count], item.Title ?? item.AppName, IntPtr.Zero);
             else
-                WindowTracker.ActivateWindow(item.Hwnd);
+                ActivateTargetWindow(item.Hwnd, item.Title ?? item.AppName, fg);
         }
         private void TaskManager_Click(object sender, RoutedEventArgs e)
         {
@@ -1327,7 +1403,12 @@ namespace CustomTaskbar
             _preview.PeekExclude = _hwnd;
             _peek = new PeekOverlay();
             _preview.Overlay = _peek;
-            _preview.WindowClicked += h => { HidePreview(); WindowTracker.ActivateWindow(h); };
+            _preview.WindowClicked += h =>
+            {
+                string name = _preview.Item?.Title ?? _preview.Item?.AppName ?? "";
+                HidePreview();
+                ActivateTargetWindow(h, name, IntPtr.Zero);
+            };
             _preview.WindowCloseClicked += h =>
             {
                 WindowTracker.CloseWindow(h);
@@ -1446,11 +1527,23 @@ namespace CustomTaskbar
         {
             if (_suppressClick) { _suppressClick = false; return; }
             if (((FrameworkElement)sender).DataContext is not TaskItem item) return;
+            ActivateTaskItem(item, (FrameworkElement)sender);
+        }
+
+        private void ActivateTaskItem(TaskItem item, FrameworkElement anchor)
+        {
             var mods = Keyboard.Modifiers;
+            _holdFullscreenBarUntil = DateTime.MinValue;
+            IntPtr effectiveFg = (Native.GetForegroundWindow() == _hwnd && (DateTime.UtcNow - _fgBeforeClickAt).TotalMilliseconds < 2000 && _fgBeforeClick != IntPtr.Zero)
+                ? _fgBeforeClick
+                : Native.GetForegroundWindow();
+            _fgBeforeClick = IntPtr.Zero;
+
             if (mods.HasFlag(ModifierKeys.Shift))
             {
                 HidePreview();
                 WindowTracker.Launch(item.Master, asAdmin: mods.HasFlag(ModifierKeys.Control));
+                UpdateFullscreen();
                 return;
             }
             if (!item.IsRunning)
@@ -1458,29 +1551,126 @@ namespace CustomTaskbar
                 HidePreview();
                 if (item.Master.IsRunning)
                 {
-                    WindowTracker.ActivateWindow(item.Master.Hwnd);
+                    ActivateTargetWindow(item.Master.Hwnd, item.Master.AppName, effectiveFg);
                     _tracker.Refresh();
                 }
                 else
                 {
                     WindowTracker.Launch(item.Master);
                 }
+                UpdateFullscreen();
                 return;
             }
             if (item.Windows.Count == 1 || !_theme.Previews)
             {
                 HidePreview();
                 // Several windows without previews: cycle through them.
-                IntPtr fg = Native.GetForegroundWindow();
-                int i = item.Windows.IndexOf(fg);
+                int i = item.Windows.IndexOf(effectiveFg);
                 IntPtr target = i >= 0 && item.Windows.Count > 1 ? item.Windows[(i + 1) % item.Windows.Count] : item.Hwnd;
-                WindowTracker.ActivateWindow(i >= 0 && item.Windows.Count > 1 ? target : (i >= 0 ? fg : target));
+                ActivateTargetWindow(i >= 0 && item.Windows.Count > 1 ? target : (i >= 0 ? effectiveFg : target),
+                    item.Title ?? item.AppName, effectiveFg);
                 _tracker.Refresh();
+                UpdateFullscreen();
                 return;
             }
             // Several windows: show them all to pick from (like Windows).
-            _hoverButton = (FrameworkElement)sender;
+            _hoverButton = anchor;
             ShowPreviewFor(_hoverButton, force: true);
+        }
+
+        private void ActivateTargetWindow(IntPtr h, string appName, IntPtr fgBeforeClick)
+        {
+            var outcome = WindowTracker.ActivateWindow(h, fgBeforeClick, _hwnd);
+            if (outcome == Native.ActivateOutcome.ElevatedBlocked && !_shownElevatedHint)
+            {
+                _shownElevatedHint = true;
+                ShowElevatedToast(appName);
+            }
+        }
+
+        private void ShowElevatedToast(string appName)
+        {
+            try
+            {
+                _elevatedToast?.Close();
+                var (fg, fg2, hover, accent) = Surface.Colors(_theme);
+                var borderColor = Surface.ThemeBorder(_theme, minAlpha: 0x45);
+                var (_, bgBrush, _) = Surface.For(_theme);
+                bool dark = !_theme.LightTheme;
+                Color fallbackBg = dark ? Color.FromArgb(0xEE, 0x20, 0x20, 0x24) : Color.FromArgb(0xF5, 0xF5, 0xF5, 0xF7);
+
+                var win = new Window
+                {
+                    WindowStyle = WindowStyle.None,
+                    AllowsTransparency = true,
+                    Background = Brushes.Transparent,
+                    ResizeMode = ResizeMode.NoResize,
+                    ShowInTaskbar = false,
+                    Topmost = true,
+                    ShowActivated = false,
+                    Width = 340,
+                    SizeToContent = SizeToContent.Height
+                };
+                _elevatedToast = win;
+
+                var root = new Border
+                {
+                    CornerRadius = new CornerRadius(_theme.ButtonStyle == "Classic" ? 0 : 12),
+                    Background = bgBrush ?? new SolidColorBrush(fallbackBg),
+                    BorderBrush = new SolidColorBrush(borderColor),
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(14, 12, 14, 12)
+                };
+                var sp = new StackPanel();
+                string title = string.IsNullOrWhiteSpace(appName) ? "Окно запущено от администратора" : $"«{appName}» запущено от администратора";
+                sp.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, FontSize = 13, Foreground = new SolidColorBrush(fg), TextTrimming = TextTrimming.CharacterEllipsis });
+                sp.Children.Add(new TextBlock
+                {
+                    Text = "Windows блокирует управление окнами администратора из обычной панели (UIPI). Перезапустите панель от администратора, чтобы сворачивать и раскрывать его.",
+                    FontSize = 11.5, Foreground = new SolidColorBrush(fg2), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 10)
+                });
+                var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+                var restart = new Button
+                {
+                    Content = "От администратора",
+                    Padding = new Thickness(10, 5, 10, 5),
+                    Margin = new Thickness(0, 0, 6, 0),
+                    Background = new SolidColorBrush(accent),
+                    Foreground = Brushes.White,
+                    BorderThickness = new Thickness(0),
+                    Cursor = Cursors.Hand
+                };
+                restart.Click += (_, _) => { win.Close(); App.RestartAsAdmin(); };
+                var close = new Button
+                {
+                    Content = "Скрыть",
+                    Padding = new Thickness(10, 5, 10, 5),
+                    Background = new SolidColorBrush(hover),
+                    Foreground = new SolidColorBrush(fg),
+                    BorderThickness = new Thickness(0),
+                    Cursor = Cursors.Hand
+                };
+                close.Click += (_, _) => win.Close();
+                btns.Children.Add(restart);
+                btns.Children.Add(close);
+                sp.Children.Add(btns);
+                root.Child = sp;
+                win.Content = root;
+
+                double s = _scale > 0 ? _scale : 1;
+                var b = _screen.WorkingArea;
+                win.Loaded += (_, _) =>
+                {
+                    win.Left = b.Right / s - win.ActualWidth - 12;
+                    win.Top = b.Bottom / s - win.ActualHeight - 12;
+                };
+                var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(8) };
+                timer.Tick += (_, _) => { timer.Stop(); CloseQuietly(win); };
+                win.Closed += (_, _) => { timer.Stop(); if (_elevatedToast == win) _elevatedToast = null; };
+                timer.Start();
+                win.Show();
+            }
+            catch { }
         }
 
         private void Task_MouseUp(object sender, MouseButtonEventArgs e)
@@ -1502,8 +1692,7 @@ namespace CustomTaskbar
                 int idx = hovered.Windows.IndexOf(fg);
                 int nextWin = (idx < 0 ? 0 : idx + (e.Delta < 0 ? 1 : -1) + hovered.Windows.Count) % hovered.Windows.Count;
                 IntPtr target = hovered.Windows[nextWin];
-                if (Native.IsIconic(target)) Native.ShowWindow(target, Native.SW_RESTORE);
-                Native.SetForegroundWindow(target);
+                Native.BringToFront(target);
                 e.Handled = true;
                 return;
             }
@@ -1511,8 +1700,7 @@ namespace CustomTaskbar
             if (running.Count == 0) return;
             int cur = running.FindIndex(i => i.IsActive);
             int next = (cur + (e.Delta < 0 ? 1 : -1) + running.Count) % running.Count;
-            Native.SetForegroundWindow(running[next].Hwnd);
-            if (Native.IsIconic(running[next].Hwnd)) Native.ShowWindow(running[next].Hwnd, Native.SW_RESTORE);
+            Native.BringToFront(running[next].Hwnd);
             e.Handled = true;
         }
 
@@ -1554,20 +1742,22 @@ namespace CustomTaskbar
 
         private TaskItem _downItem;
         private Point _downPos;
-        private bool _dragging, _suppressClick;
+        private bool _dragging, _dragMoved, _suppressClick;
 
         private void Task_PreviewDown(object sender, MouseButtonEventArgs e)
         {
             _downItem = ((FrameworkElement)sender).DataContext as TaskItem;
             _downPos = e.GetPosition(this);
             _dragging = false;
+            _dragMoved = false;
         }
 
         private void Task_PreviewMove(object sender, MouseEventArgs e)
         {
             if (!_theme.DragReorder || _downItem == null || _dragging || e.LeftButton != MouseButtonState.Pressed) return;
-            if (Math.Abs(e.GetPosition(this).X - _downPos.X) < 8) return;
+            if (Math.Abs(e.GetPosition(this).X - _downPos.X) < 14) return;
             _dragging = true;
+            _dragMoved = false;
             HidePreview();
             TaskList.CaptureMouse();
             TaskList.MouseMove += DragMove;
@@ -1592,6 +1782,7 @@ namespace CustomTaskbar
                 int mTarget = _tracker.Items.IndexOf(_barItems[target].Master);
                 if (mTarget >= 0)
                 {
+                    _dragMoved = true;
                     _theme.Order = _tracker.Move(_downItem.Master, mTarget);
                     SyncBarItems();
                 }
@@ -1600,8 +1791,18 @@ namespace CustomTaskbar
 
         private void DragUp(object sender, MouseButtonEventArgs e)
         {
+            var clicked = !_dragMoved ? _downItem : null;
+            var pos = e.GetPosition(TaskList);
             e.Handled = true;
             TaskList.ReleaseMouseCapture();
+            if (clicked != null && pos.X >= -8 && pos.X <= TaskList.ActualWidth + 8 && pos.Y >= -16 && pos.Y <= TaskList.ActualHeight + 16)
+            {
+                var container = TaskList.ItemContainerGenerator.ContainerFromItem(clicked) as FrameworkElement;
+                var anchor = container != null && VisualTreeHelper.GetChildrenCount(container) > 0
+                    ? VisualTreeHelper.GetChild(container, 0) as FrameworkElement ?? container
+                    : container;
+                if (anchor != null) ActivateTaskItem(clicked, anchor);
+            }
         }
 
         private void DragEnd(object sender, MouseEventArgs e)
@@ -1609,13 +1810,14 @@ namespace CustomTaskbar
             TaskList.MouseMove -= DragMove;
             TaskList.LostMouseCapture -= DragEnd;
             TaskList.PreviewMouseLeftButtonUp -= DragUp;
-            if (_dragging)
+            if (_dragMoved)
             {
                 _suppressClick = true;
                 _theme.SyncOrderWithWindows = false; // the user arranged it: don't overwrite with Windows' order
                 _saveTimer.Stop(); _saveTimer.Start();
             }
             _dragging = false;
+            _dragMoved = false;
             _downItem = null;
             Dispatcher.BeginInvoke(DispatcherPriority.Background, () => _suppressClick = false);
         }

@@ -327,6 +327,10 @@ namespace CustomTaskbar
             Toggle("Горячие клавиши Win + 1..9", "Переключение и запуск закреплённых приложений с клавиатуры", nameof(Theme.WinNumberShortcuts));
             Toggle(Lang.Get("Beh_AutoHide"), Lang.Get("Beh_AutoHideDesc"), nameof(Theme.AutoHide));
             Toggle(Lang.Get("Beh_AutoStart"), null, nameof(Theme.AutoStart));
+            if (Native.IsSelfElevated())
+                ActionRow("Права администратора", "Панель запущена от имени администратора — управление окнами Happ, Диспетчера задач и игр активно", "Активно", () => { });
+            else
+                ActionRow("Права администратора", "Нужно для сворачивания/разворачивания окон от администратора (Happ, Диспетчер задач и т.д.)", "Перезапустить от админа", () => App.RestartAsAdmin());
 
             Header(Lang.Get("Beh_MultiDisplayHeader"));
             Toggle(Lang.Get("Beh_ShowAllDisplays"), Lang.Get("Beh_ShowAllDisplaysDesc"), nameof(Theme.ShowOnAllDisplays), rebuild: true);

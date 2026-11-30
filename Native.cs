@@ -35,8 +35,8 @@ namespace CustomTaskbar
         public const int SC_MINIMIZE = 0xF020, SC_RESTORE = 0xF120;
         public const int ICON_SMALL = 0, ICON_BIG = 1, ICON_SMALL2 = 2;
         public const int GCLP_HICON = -14, GCLP_HICONSM = -34;
-        public const uint SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;
-        public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        public static readonly IntPtr HWND_TOP = IntPtr.Zero, HWND_TOPMOST = new IntPtr(-1), HWND_NOTOPMOST = new IntPtr(-2);
+        public const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;
         public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9, DWMWA_CLOAKED = 14;
         public const uint PW_RENDERFULLCONTENT = 0x2;
 
@@ -44,6 +44,7 @@ namespace CustomTaskbar
         [DllImport("user32.dll")] public static extern uint RegisterWindowMessage(string s);
         [DllImport("user32.dll")] public static extern IntPtr FindWindow(string cls, string name);
         [DllImport("user32.dll")] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string name);
+        [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint uCode, uint uMapType);
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
         [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd);
         [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr h, bool fUnknown);
@@ -66,6 +67,7 @@ namespace CustomTaskbar
         [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] public static extern IntPtr SetWindowLongPtr(IntPtr h, int idx, IntPtr v);
         [DllImport("user32.dll", EntryPoint = "GetClassLongPtrW")] public static extern IntPtr GetClassLongPtr(IntPtr h, int idx);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder sb, int max);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder sb, int max);
         [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr h);
         [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
         [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
@@ -145,6 +147,32 @@ namespace CustomTaskbar
 
         // ----- misc -----
         [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+        [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT pt);
+        public delegate IntPtr HookProc(int code, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] public static extern IntPtr SetWindowsHookEx(int id, HookProc proc, IntPtr mod, uint thread);
+        [DllImport("user32.dll")] public static extern bool UnhookWindowsHookEx(IntPtr h);
+        [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr w, IntPtr l);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string name);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MOUSE_KEYBD_INPUT { public uint type; public KEYBDINPUT ki; public long pad; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr extra; }
+        [DllImport("user32.dll")] private static extern uint SendInput(uint n, MOUSE_KEYBD_INPUT[] inputs, int size);
+
+        /// <summary>Короткое нажатие Alt для получения Foreground Lock, когда SetForegroundWindow и AttachThreadInput отклонены игрой.</summary>
+        public static void FocusWithAltUnlock(IntPtr h)
+        {
+            const ushort VK_MENU = 0x12;
+            const uint KEYEVENTF_EXTENDEDKEY = 0x1, KEYEVENTF_KEYUP = 0x2;
+            ushort scan = (ushort)MapVirtualKey(VK_MENU, 0);
+            var down = new[] { new MOUSE_KEYBD_INPUT { type = 1, ki = new KEYBDINPUT { wVk = VK_MENU, wScan = scan, dwFlags = KEYEVENTF_EXTENDEDKEY } } };
+            var up = new[] { new MOUSE_KEYBD_INPUT { type = 1, ki = new KEYBDINPUT { wVk = VK_MENU, wScan = scan, dwFlags = KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP } } };
+            SendInput(1, down, Marshal.SizeOf<MOUSE_KEYBD_INPUT>());
+            try { SetForegroundWindow(h); }
+            finally { SendInput(1, up, Marshal.SizeOf<MOUSE_KEYBD_INPUT>()); }
+        }
+
         [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
 
         [StructLayout(LayoutKind.Sequential)]
@@ -203,9 +231,11 @@ namespace CustomTaskbar
         public delegate bool EnumProc(IntPtr h, IntPtr l);
         [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
 
-        [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+        [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
         [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder sb, ref int size);
+        [DllImport("advapi32.dll", SetLastError = true)] private static extern bool OpenProcessToken(IntPtr proc, uint access, out IntPtr token);
+        [DllImport("advapi32.dll", SetLastError = true)] private static extern bool GetTokenInformation(IntPtr token, int infoClass, out int value, int size, out int returnLength);
 
         public static bool IsCloaked(IntPtr h) =>
             h != IntPtr.Zero && DwmGetWindowAttribute(h, DWMWA_CLOAKED, out int c, 4) == 0 && c != 0;
@@ -229,30 +259,141 @@ namespace CustomTaskbar
             return GetMonitorInfo(mon, ref mi) ? mi.szDevice : null;
         }
 
-        public static void BringToFront(IntPtr h)
+        public enum ActivateOutcome { Activated, ElevatedBlocked, Failed }
+
+        private static readonly bool _selfElevated = QueryProcessElevated((uint)Environment.ProcessId);
+
+        public static bool IsSelfElevated() => _selfElevated;
+
+        public static bool IsProcessElevated(uint pid) => QueryProcessElevated(pid);
+
+        private static bool QueryProcessElevated(uint pid)
         {
-            if (h == IntPtr.Zero || !IsWindow(h)) return;
-            if (!IsWindowVisible(h)) ShowWindowAsync(h, SW_SHOW);
+            if (pid == 0) return false;
+            IntPtr p = OpenProcess(0x1000 /*QUERY_LIMITED_INFORMATION*/, false, pid);
+            if (p == IntPtr.Zero) return Marshal.GetLastWin32Error() == 5;
+            try
+            {
+                if (!OpenProcessToken(p, 0x0008 /*TOKEN_QUERY*/, out IntPtr tok))
+                    return Marshal.GetLastWin32Error() == 5;
+                try
+                {
+                    return GetTokenInformation(tok, 20 /*TokenElevation*/, out int elev, 4, out _) && elev != 0;
+                }
+                finally { CloseHandle(tok); }
+            }
+            finally { CloseHandle(p); }
+        }
+
+        public static bool IsSelfForeground()
+        {
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+            GetWindowThreadProcessId(fg, out uint pid);
+            return pid == (uint)Environment.ProcessId;
+        }
+
+        public static void BringToFront(IntPtr h) => TryBringToFront(h);
+
+        public static ActivateOutcome TryBringToFront(IntPtr h)
+        {
+            if (h == IntPtr.Zero || !IsWindow(h)) return ActivateOutcome.Failed;
+
+            GetWindowThreadProcessId(h, out uint targetPid);
+            bool uipiBlocked = targetPid != 0 && !_selfElevated && IsProcessElevated(targetPid);
+            if (uipiBlocked)
+            {
+                // UIPI запрещает неадмин-процессу менять ShowWindow/Z-order/ThreadInput у окна администратора.
+                // Пробуем SetForegroundWindow ровно один раз (и только если окно не свёрнуто), чтобы не мигать оранжевым.
+                if (!IsIconic(h) && IsWindowVisible(h) && IsSelfForeground() && SetForegroundWindow(h))
+                {
+                    BringWindowToTop(h);
+                    return ActivateOutcome.Activated;
+                }
+                return ActivateOutcome.ElevatedBlocked;
+            }
+
+            bool hung = IsHungAppWindow(h);
+            if (!IsWindowVisible(h))
+            {
+                if (hung) ShowWindowAsync(h, SW_SHOW);
+                else ShowWindow(h, SW_SHOW);
+            }
             if (IsIconic(h))
             {
-                SendNotifyMessage(h, WM_SYSCOMMAND, (IntPtr)SC_RESTORE, IntPtr.Zero);
-                ShowWindowAsync(h, SW_RESTORE);
-                ShowWindow(h, SW_RESTORE);
+                if (hung) ShowWindowAsync(h, SW_RESTORE);
+                else ShowWindow(h, SW_RESTORE);
             }
-            GetWindowThreadProcessId(h, out uint targetPid);
-            if (targetPid != 0) AllowSetForegroundWindow((int)targetPid);
-            if (SetForegroundWindow(h)) { BringWindowToTop(h); return; }
 
-            uint fgThread = GetWindowThreadProcessId(GetForegroundWindow(), out _);
+            if (targetPid != 0) AllowSetForegroundWindow((int)targetPid);
+
+            if (SetForegroundWindow(h))
+            {
+                BringWindowToTop(h);
+                return ActivateOutcome.Activated;
+            }
+
+            IntPtr fg = GetForegroundWindow();
+            uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out _) : 0;
             uint targetThread = GetWindowThreadProcessId(h, out _);
             uint me = GetCurrentThreadId();
-            if (fgThread != 0 && fgThread != me) AttachThreadInput(me, fgThread, true);
-            if (targetThread != 0 && targetThread != me && targetThread != fgThread) AttachThreadInput(me, targetThread, true);
+
+            bool attachedFg = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
+            bool attachedTarget = targetThread != 0 && targetThread != me && targetThread != fgThread && AttachThreadInput(me, targetThread, true);
+            bool ok = false;
+            try
+            {
+                if (attachedFg || attachedTarget)
+                {
+                    ok = SetForegroundWindow(h);
+                    BringWindowToTop(h);
+                }
+            }
+            finally
+            {
+                if (attachedTarget) AttachThreadInput(me, targetThread, false);
+                if (attachedFg) AttachThreadInput(me, fgThread, false);
+            }
+
+            if (ok || GetForegroundWindow() == h)
+                return ActivateOutcome.Activated;
+
+            // Если AttachThreadInput заблокирован чужим окном (напр. защитой игры), поднимаем по Z-order
+            // без повторных SetForegroundWindow, чтобы не провоцировать ложное мигание.
+            bool wasTopmost = (GetWindowLongPtr(h, GWL_EXSTYLE).ToInt64() & 0x8 /*WS_EX_TOPMOST*/) != 0;
+            if (!wasTopmost)
+            {
+                SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            return GetForegroundWindow() == h ? ActivateOutcome.Activated : ActivateOutcome.Failed;
+        }
+
+        /// <summary>Мягкий возврат фокуса в окно/игру при закрытии меню «Пуск» без вмешательства в AttachThreadInput и Z-order.</summary>
+        public static void RestoreAndFocusForStartClose(IntPtr h)
+        {
+            if (h == IntPtr.Zero || !IsWindow(h)) return;
+            if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
             SetForegroundWindow(h);
-            BringWindowToTop(h);
-            if (GetForegroundWindow() != h) SwitchToThisWindow(h, true);
-            if (targetThread != 0 && targetThread != me && targetThread != fgThread) AttachThreadInput(me, targetThread, false);
-            if (fgThread != 0 && fgThread != me) AttachThreadInput(me, fgThread, false);
+        }
+
+        /// <summary>После сворачивания активного окна передаёт фокус следующему видимому окну, а не оставляет его на панели.</summary>
+        public static void FocusNextWindowAfterMinimize(IntPtr excludedHwnd)
+        {
+            IntPtr next = IntPtr.Zero;
+            EnumWindows((h, _) =>
+            {
+                if (h == excludedHwnd || WindowTracker.Ignored.Contains(h)) return true;
+                if (!IsWindowVisible(h) || IsIconic(h) || IsCloaked(h)) return true;
+                long ex = GetWindowLongPtr(h, GWL_EXSTYLE).ToInt64();
+                if ((ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0) return true;
+                if (GetWindowTextLength(h) == 0) return true;
+                if (!GetWindowRect(h, out var r) || r.Right - r.Left <= 0 || r.Bottom - r.Top <= 0) return true;
+                next = h;
+                return false;
+            }, IntPtr.Zero);
+            if (next != IntPtr.Zero) SetForegroundWindow(next);
         }
 
         public static string GetTitle(IntPtr h)
@@ -262,6 +403,15 @@ namespace CustomTaskbar
             var sb = new StringBuilder(len + 1);
             GetWindowText(h, sb, sb.Capacity);
             return sb.ToString();
+        }
+
+        public static bool IsDesktopShellWindow(IntPtr h)
+        {
+            if (h == IntPtr.Zero) return false;
+            var sb = new StringBuilder(64);
+            if (GetClassName(h, sb, sb.Capacity) <= 0) return false;
+            string cls = sb.ToString();
+            return cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd";
         }
 
         public static string GetProcessPath(IntPtr h)

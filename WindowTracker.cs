@@ -565,44 +565,43 @@ namespace CustomTaskbar
             catch { item.IsLaunching = false; }
         }
 
-        private static bool IsWindowForegroundOrOwned(IntPtr h)
+        private static bool IsWindowForegroundOrOwned(IntPtr h, IntPtr fgOverride = default)
         {
-            IntPtr fg = Native.GetForegroundWindow();
+            IntPtr fg = fgOverride != IntPtr.Zero ? fgOverride : Native.GetForegroundWindow();
             if (fg == IntPtr.Zero) return false;
             if (fg == h) return true;
             if (Native.GetAncestor(fg, Native.GA_ROOTOWNER) == h || Native.GetAncestor(fg, Native.GA_ROOT) == h)
                 return true;
             if (Native.GetWindow(fg, Native.GW_OWNER) == h)
                 return true;
-            Native.GetWindowThreadProcessId(fg, out uint fgPid);
-            Native.GetWindowThreadProcessId(h, out uint hPid);
-            if (fgPid != 0 && fgPid == hPid && Native.IsWindowVisible(h) && !Native.IsIconic(h))
-            {
-                // Если у этого же процесса в фокусе служебное/QML-окно, считаем наше видимое окно активным.
-                return !Native.IsWindowVisible(fg) || Native.GetWindowTextLength(fg) == 0;
-            }
             return false;
         }
 
-        public static void ActivateWindow(IntPtr h)
+        public static void ActivateWindow(IntPtr h) => ActivateWindow(h, IntPtr.Zero, IntPtr.Zero);
+
+        internal static Native.ActivateOutcome ActivateWindow(IntPtr h, IntPtr fgBeforeClick, IntPtr callerBarHwnd)
         {
-            if (!Native.IsWindow(h)) return;
-            if (Native.IsIconic(h) || !Native.IsWindowVisible(h))
+            if (!Native.IsWindow(h)) return Native.ActivateOutcome.Failed;
+            if (Native.IsIconic(h) || !Native.IsWindowVisible(h) || Native.IsCloaked(h))
+                return Native.TryBringToFront(h);
+
+            if (IsWindowForegroundOrOwned(h, fgBeforeClick))
             {
-                Native.BringToFront(h);
-                return;
-            }
-            if (IsWindowForegroundOrOwned(h))
-            {
+                Native.GetWindowThreadProcessId(h, out uint pid);
+                if (pid != 0 && !Native.IsSelfElevated() && Native.IsProcessElevated(pid))
+                    return Native.ActivateOutcome.ElevatedBlocked;
+
                 Native.ShowWindow(h, Native.SW_MINIMIZE);
                 if (!Native.IsIconic(h) && Native.IsWindowVisible(h))
                 {
                     Native.PostMessage(h, Native.WM_SYSCOMMAND, (IntPtr)Native.SC_MINIMIZE, IntPtr.Zero);
                     Native.ShowWindowAsync(h, Native.SW_SHOWMINNOACTIVE);
                 }
-                return;
+                if (Native.IsSelfForeground() || (callerBarHwnd != IntPtr.Zero && Native.GetForegroundWindow() == callerBarHwnd))
+                    Native.FocusNextWindowAfterMinimize(h);
+                return Native.ActivateOutcome.Activated;
             }
-            Native.BringToFront(h);
+            return Native.TryBringToFront(h);
         }
 
         public static void CloseWindow(IntPtr h) => Native.PostMessage(h, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);

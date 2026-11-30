@@ -41,6 +41,8 @@ namespace CustomTaskbar
         private readonly DispatcherTimer _anim = new() { Interval = TimeSpan.FromMilliseconds(15) };
         private DateTime _animStart;
         private int _finalY, _x;
+        private IntPtr _prevFg, _mouseHook;
+        private Native.HookProc _mouseProc;
         private CancellationTokenSource _searchCts;
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ImageSource> _sharedIcons = new(StringComparer.OrdinalIgnoreCase);
         private static readonly System.Collections.Concurrent.ConcurrentQueue<(Image img, string parsing, int px, Dispatcher disp)> _iconQueue = new();
@@ -57,19 +59,21 @@ namespace CustomTaskbar
             SourceInitialized += (_, _) =>
             {
                 _hwnd = new WindowInteropHelper(this).Handle;
+                WindowTracker.Ignored.Add(_hwnd);
                 long ex = Native.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE).ToInt64();
                 Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, (IntPtr)(ex | Native.WS_EX_TOOLWINDOW));
                 ApplyBackdrop();
             };
             new WindowInteropHelper(this).EnsureHandle();
-            Deactivated += (_, _) => HideMenu();
+            Deactivated += (_, _) => HideMenu(restorePrevious: false);
+            Closed += (_, _) => UninstallOutsideMouseHook();
             PreviewKeyDown += (_, e) =>
             {
                 if (e.Key == Key.Escape)
                 {
                     if (SearchBox.Text.Length > 0) SearchBox.Text = "";
                     else if (_category != null) { _category = null; BuildAll(); }
-                    else HideMenu();
+                    else HideMenu(restorePrevious: true);
                     e.Handled = true;
                 }
             };
@@ -206,7 +210,7 @@ namespace CustomTaskbar
 
         internal void Toggle(Native.RECT bar, bool barCentered, bool searchMode = false)
         {
-            if (IsVisible) { HideMenu(); return; }
+            if (IsVisible) { HideMenu(restorePrevious: true); return; }
             // A click on the Start button right after Start lost focus (by that same click) must not reopen it.
             if ((DateTime.Now - HiddenAt).TotalMilliseconds < 250) return;
             ShowMenu(bar, barCentered, searchMode);
@@ -214,6 +218,12 @@ namespace CustomTaskbar
 
         internal void ShowMenu(Native.RECT bar, bool barCentered, bool searchMode)
         {
+            IntPtr curFg = GetForegroundWindow();
+            if (curFg != IntPtr.Zero && curFg != _hwnd)
+            {
+                GetWindowThreadProcessId(curFg, out uint pid);
+                if (pid != (uint)Environment.ProcessId) _prevFg = curFg;
+            }
             ApplyLocalization();
             ApplyColors();
             ApplyBackdrop();
@@ -243,6 +253,7 @@ namespace CustomTaskbar
             bool anim = T.Animations;
             for (int pass = 0; pass < 2; pass++) // second pass: WPF may resize after moving to another DPI
                 Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, _x, anim ? _finalY + (int)(40 * scale) : _finalY, w, h, Native.SWP_SHOWWINDOW);
+            InstallOutsideMouseHook();
             ApplyOuterShape(w, h);
             Root.Opacity = anim ? 0 : 1;
             if (anim) { _animStart = DateTime.Now; _anim.Start(); }
@@ -289,30 +300,123 @@ namespace CustomTaskbar
             if (t >= 1) _anim.Stop();
         }
 
-        public void HideMenu()
+        internal void EnsureAboveBar()
         {
+            if (_hwnd != IntPtr.Zero && IsVisible)
+                Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+        }
+
+        private void InstallOutsideMouseHook()
+        {
+            if (_mouseHook != IntPtr.Zero) return;
+            _mouseProc ??= OutsideMouseCallback;
+            using var mod = Process.GetCurrentProcess().MainModule;
+            _mouseHook = Native.SetWindowsHookEx(14 /*WH_MOUSE_LL*/, _mouseProc, Native.GetModuleHandle(mod.ModuleName), 0);
+        }
+
+        private void UninstallOutsideMouseHook()
+        {
+            if (_mouseHook != IntPtr.Zero)
+            {
+                Native.UnhookWindowsHookEx(_mouseHook);
+                _mouseHook = IntPtr.Zero;
+            }
+        }
+
+        private IntPtr OutsideMouseCallback(int code, IntPtr w, IntPtr l)
+        {
+            const int WM_LBUTTONDOWN = 0x201, WM_RBUTTONDOWN = 0x204, WM_MBUTTONDOWN = 0x207;
+            int msg = (int)w;
+            if (code >= 0 && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN) && IsVisible)
+            {
+                int x = Marshal.ReadInt32(l, 0);
+                int y = Marshal.ReadInt32(l, 4);
+                bool insideStart = _hwnd != IntPtr.Zero && Native.GetWindowRect(_hwnd, out var sr)
+                    && x >= sr.Left && x <= sr.Right && y >= sr.Top && y <= sr.Bottom;
+                if (!insideStart)
+                {
+                    bool onBar = false;
+                    foreach (var b in TaskbarHost.Bars)
+                        if (b.ContainsScreenPoint(x, y)) { onBar = true; break; }
+                    if (!onBar)
+                        Dispatcher.BeginInvoke(() => OnGlobalMouseDownOutside(x, y));
+                }
+            }
+            return Native.CallNextHookEx(_mouseHook, code, w, l);
+        }
+
+        private void OnGlobalMouseDownOutside(int x, int y)
+        {
+            if (!IsVisible) return;
+            // Контекстное меню «Пуск» — отдельное окно нашего процесса: клик по нему не закрывает меню.
+            IntPtr hit = Native.WindowFromPoint(new Native.POINT { X = x, Y = y });
+            if (hit != IntPtr.Zero)
+            {
+                GetWindowThreadProcessId(hit, out uint pid);
+                if (pid == (uint)Environment.ProcessId) return;
+            }
+            HideMenu(restorePrevious: false);
+        }
+
+        public void HideMenu(bool restorePrevious = false, bool clearPrevious = false)
+        {
+            UninstallOutsideMouseHook();
             if (!IsVisible) return;
             _anim.Stop();
             _newYear?.Pause();
             _searchCts?.Cancel();
             HiddenAt = DateTime.Now;
+            IntPtr target = clearPrevious ? IntPtr.Zero : _prevFg;
+            _prevFg = IntPtr.Zero;
+
+            if (_hwnd != IntPtr.Zero)
+                Native.SetWindowPos(_hwnd, Native.HWND_NOTOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
             Hide();
+            if (restorePrevious && target != IntPtr.Zero && Native.IsWindow(target))
+                Native.RestoreAndFocusForStartClose(target);
+
+            _owner?.OnStartClosedNow();
+
+            if (!restorePrevious && target != IntPtr.Zero)
+            {
+                // Если при закрытии «Пуск» фокус остался нигде/на скрытом меню — аккуратно возвращаем его предыдущему окну.
+                Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+                {
+                    IntPtr fg = GetForegroundWindow();
+                    if (fg == IntPtr.Zero || fg == _hwnd)
+                    {
+                        if (Native.IsWindow(target) && !Native.IsIconic(target))
+                            Native.SetForegroundWindow(target);
+                    }
+                    _owner?.OnStartClosedNow();
+                });
+            }
         }
 
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
-        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
         [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint a, uint b, bool attach);
         [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
 
         /// <summary>Takes keyboard focus even when opened from the bar (which never activates) or the Win key.</summary>
         private void ForceForeground()
         {
-            uint fgThread = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero);
+            if (Native.SetForegroundWindow(_hwnd) && GetForegroundWindow() == _hwnd)
+            {
+                Activate();
+                return;
+            }
+            uint fgThread = GetWindowThreadProcessId(GetForegroundWindow(), out _);
             uint me = GetCurrentThreadId();
-            if (fgThread != 0 && fgThread != me) AttachThreadInput(me, fgThread, true);
-            Native.SetForegroundWindow(_hwnd);
+            bool attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
+            if (attached)
+            {
+                try { Native.SetForegroundWindow(_hwnd); }
+                finally { AttachThreadInput(me, fgThread, false); }
+            }
+            if (GetForegroundWindow() != _hwnd)
+                Native.FocusWithAltUnlock(_hwnd);
             Activate();
-            if (fgThread != 0 && fgThread != me) AttachThreadInput(me, fgThread, false);
         }
 
         private void ShowView(FrameworkElement v)

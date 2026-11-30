@@ -16,7 +16,10 @@ namespace CustomTaskbar
             PreviewMouseDown += (_, e) =>
             {
                 if (_start?.IsVisible == true && !StartButton.IsMouseOver && !SearchButton.IsMouseOver && !CornerHit.IsMouseOver)
-                    _start.HideMenu();
+                {
+                    HoldBarForClick();
+                    _start.HideMenu(restorePrevious: false, clearPrevious: true);
+                }
             };
 
             // Build Start in the background once the primary bar is up: opening it later is instant.
@@ -55,16 +58,36 @@ namespace CustomTaskbar
                 foreach (var other in TaskbarHost.Bars)
                     if (other != this) other.HideStart();
                 _start ??= new StartMenu(this);
+                bool wasOpen = _start.IsVisible;
+                bool justClosed = (DateTime.Now - _start.HiddenAt).TotalMilliseconds < 250;
+                if (!wasOpen && !justClosed && _hwnd != IntPtr.Zero)
+                {
+                    // Раскрываем панель до расчёта координат (учитывая и HideOnFullscreen, и AutoHide).
+                    _fullscreenHidden = false;
+                    _autoShown = true;
+                    PositionBar();
+                }
                 Native.GetWindowRect(_hwnd, out var bar);
                 bool effAutoHide = MonCfg()?.AutoHide ?? _theme.AutoHide;
-                if (effAutoHide && _barRect.Bottom > _barRect.Top)
-                {
+                if ((effAutoHide || !wasOpen) && _barRect.Bottom > _barRect.Top)
                     bar = _barRect;
-                    _autoShown = true;
-                }
                 bool center = string.Equals(_theme.Alignment, "center", StringComparison.OrdinalIgnoreCase);
                 HidePreview();
                 _start.Toggle(bar, center, search);
+                if (_start.IsVisible && _hwnd != IntPtr.Zero)
+                {
+                    // Поднимаем панель в TOPMOST уже ПОСЛЕ того, как StartMenu забрал фокус у полноэкранной игры,
+                    // а затем ставим сам StartMenu поверх панели.
+                    _fullscreenHidden = false;
+                    _autoShown = true;
+                    Native.ShowWindow(_hwnd, Native.SW_SHOWNA);
+                    PositionBar();
+                    Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, _barRect.Left, _barRect.Top,
+                        _barRect.Right - _barRect.Left, _barRect.Bottom - _barRect.Top,
+                        Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+                    _start.EnsureAboveBar();
+                }
+                UpdateFullscreen();
             }
             catch (Exception ex) { App.Log("start: " + ex); }
         }
