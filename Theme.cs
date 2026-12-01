@@ -124,6 +124,7 @@ namespace CustomTaskbar
         /// <summary>Copy the button order from the Windows taskbar every start (off after you drag icons yourself).</summary>
         public bool SyncOrderWithWindows { get; set; } = true;
         public bool AutoStart { get; set; } = false;
+        public bool AlwaysRunAsAdmin { get; set; } = true;
         public bool AutoUpdate { get; set; } = true;
 
         // ---------- Start & search ----------
@@ -163,6 +164,7 @@ namespace CustomTaskbar
             Language = from.Language;
             ShowOnAllDisplays = from.ShowOnAllDisplays;
             MultiMonitorAppsMode = from.MultiMonitorAppsMode;
+            AlwaysRunAsAdmin = from.AlwaysRunAsAdmin;
             AutoUpdate = from.AutoUpdate;
             MonitorConfigs = from.MonitorConfigs ?? new();
             ZoneLeft = from.ZoneLeft ?? new() { "Apps" };
@@ -421,6 +423,7 @@ namespace CustomTaskbar
             DragReorder = d.DragReorder;
             SyncOrderWithWindows = d.SyncOrderWithWindows;
             AutoStart = d.AutoStart;
+            AlwaysRunAsAdmin = d.AlwaysRunAsAdmin;
             AutoUpdate = d.AutoUpdate;
 
             // Start & search

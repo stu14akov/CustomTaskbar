@@ -493,5 +493,82 @@ namespace CustomTaskbar
             }
             finally { CloseHandle(p); }
         }
+
+        [ComImport, Guid("6D5140C1-7436-11CE-8034-00AA006009FA"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IServiceProvider
+        {
+            [PreserveSig] int QueryService(ref Guid guidService, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out object ppvObject);
+        }
+
+        [ComImport, Guid("000214E2-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IShellBrowser
+        {
+            void _VtblGap1_12();
+            [PreserveSig] int QueryActiveShellView([MarshalAs(UnmanagedType.Interface)] out IShellView ppshv);
+        }
+
+        [ComImport, Guid("000214E3-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IShellView
+        {
+            void _VtblGap1_12();
+            [PreserveSig] int GetItemObject(uint uItem, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out object ppv);
+        }
+
+        /// <summary>Запускает приложение с обычными правами через рабочий стол explorer.exe (чтобы при запуске панели от админа браузеры/игры/Telegram не наследовали права админа).</summary>
+        public static bool LaunchUnelevated(string file, string args = "", string workingDir = "")
+        {
+            try
+            {
+                var swType = Type.GetTypeFromCLSID(new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39"));
+                if (swType == null) return false;
+                dynamic sw = Activator.CreateInstance(swType);
+                int hwnd;
+                object disp = sw.FindWindowSW(0, Type.Missing, 8 /*SWC_DESKTOP*/, out hwnd, 1 /*SWFO_NEEDDISPATCH*/);
+                if (disp is not IServiceProvider sp) return false;
+                Guid topBrowser = new("4C96BE40-915C-11CF-99D3-00AA004AE837");
+                Guid iShellBrowser = new("000214E2-0000-0000-C000-000000000046");
+                if (sp.QueryService(ref topBrowser, ref iShellBrowser, out object browserObj) != 0 || browserObj is not IShellBrowser sb)
+                    return false;
+                if (sb.QueryActiveShellView(out var view) != 0 || view == null) return false;
+                Guid iDispatch = new("00020400-0000-0000-C000-000000000046");
+                if (view.GetItemObject(0 /*SVGIO_BACKGROUND*/, ref iDispatch, out object folderDisp) != 0 || folderDisp == null)
+                    return false;
+                dynamic folderView = folderDisp;
+                dynamic shellDisp = folderView.Application;
+                if (shellDisp == null) return false;
+                shellDisp.ShellExecute(file, args ?? "", workingDir ?? "", "", 1 /*SW_SHOWNORMAL*/);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>Единый запуск ярлыков, UWP (shell:AppsFolder) и URI без лишнего наследования прав администратора.</summary>
+        public static void LaunchShellTarget(string target, string args = "", bool asAdmin = false)
+        {
+            if (string.IsNullOrWhiteSpace(target)) return;
+            bool isShell = target.StartsWith("shell:", StringComparison.OrdinalIgnoreCase);
+            bool isUri = target.StartsWith("ms-settings:", StringComparison.OrdinalIgnoreCase)
+                || target.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                || target.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+
+            if (!asAdmin && _selfElevated)
+            {
+                string file = isShell ? "explorer.exe" : target;
+                string finalArgs = isShell ? target : (args ?? "");
+                string dir = !isShell && !isUri ? (System.IO.Path.GetDirectoryName(target) ?? "") : "";
+                if (LaunchUnelevated(file, finalArgs, dir)) return;
+            }
+
+            if (isShell)
+                System.Diagnostics.Process.Start("explorer.exe", target);
+            else if (isUri)
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(target) { UseShellExecute = true });
+            else
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(target, args ?? "")
+                {
+                    UseShellExecute = true,
+                    Verb = asAdmin ? "runas" : ""
+                });
+        }
     }
 }

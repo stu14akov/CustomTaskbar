@@ -459,15 +459,7 @@ namespace CustomTaskbar
 
         public static void Launch(string target, bool admin = false)
         {
-            try
-            {
-                if (target.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
-                    Process.Start("explorer.exe", target);
-                else if (target.StartsWith("ms-settings:") || target.StartsWith("http"))
-                    Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
-                else
-                    Process.Start(new ProcessStartInfo(target) { UseShellExecute = true, Verb = admin ? "runas" : "" });
-            }
+            try { Native.LaunchShellTarget(target, asAdmin: admin); }
             catch (Exception ex) { App.Log("start launch: " + ex.Message); }
         }
 

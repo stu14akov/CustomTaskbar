@@ -557,10 +557,7 @@ namespace CustomTaskbar
                         }
                     }
                 }
-                if (target.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
-                    Process.Start("explorer.exe", target);
-                else
-                    Process.Start(new ProcessStartInfo(target) { UseShellExecute = true, Verb = asAdmin ? "runas" : "" });
+                Native.LaunchShellTarget(target, asAdmin: asAdmin);
             }
             catch { item.IsLaunching = false; }
         }

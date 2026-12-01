@@ -8,6 +8,7 @@ namespace CustomTaskbar
 {
     public partial class App : Application
     {
+        internal const string AppId = "CustomTaskbar";
         private static Mutex _mutex;
 
         public static void Log(string text)
@@ -50,12 +51,37 @@ namespace CustomTaskbar
                 Environment.Exit(0);
                 return;
             }
-            if (e.Args.Length > 1 && e.Args[0] == "--wait-pid" && int.TryParse(e.Args[1], out int waitPid))
+            bool hasWaitPid = false, hasNoUac = false;
+            int waitPid = 0;
+            for (int i = 0; i < e.Args.Length; i++)
+            {
+                if (e.Args[i] == "--wait-pid" && i + 1 < e.Args.Length && int.TryParse(e.Args[i + 1], out waitPid))
+                    hasWaitPid = true;
+                else if (e.Args[i] == "--no-uac")
+                    hasNoUac = true;
+            }
+
+            if (hasWaitPid)
             {
                 try { Process.GetProcessById(waitPid).WaitForExit(4000); } catch { }
             }
+            else if (Mutex.TryOpenExisting(AppId + "_SingleInstance", out var existing))
+            {
+                existing.Dispose();
+                Environment.Exit(0);
+                return;
+            }
 
-            _mutex = new Mutex(true, "CustomTaskbar_SingleInstance", out bool isNew);
+            if (!hasNoUac && !Native.IsSelfElevated() && ShouldAutoElevate())
+            {
+                if (TryStartElevatedWait(Environment.ProcessId))
+                {
+                    Environment.Exit(0);
+                    return;
+                }
+            }
+
+            _mutex = new Mutex(true, AppId + "_SingleInstance", out bool isNew);
             if (!isNew) { Environment.Exit(0); return; }
 
             StartWatchdog();
@@ -85,8 +111,13 @@ namespace CustomTaskbar
             TaskbarHost.Start();
         }
 
-        /// <summary>Перезапускает панель с правами администратора через стандартный запрос UAC Windows.</summary>
-        public static bool RestartAsAdmin()
+        private static bool ShouldAutoElevate()
+        {
+            try { return Theme.Load().AlwaysRunAsAdmin; }
+            catch { return true; }
+        }
+
+        private static bool TryStartElevatedWait(int pid)
         {
             string exe = Environment.ProcessPath;
             if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) return false;
@@ -94,12 +125,28 @@ namespace CustomTaskbar
             {
                 var p = Process.Start(new ProcessStartInfo(exe)
                 {
-                    Arguments = $"--wait-pid {Environment.ProcessId}",
+                    Arguments = $"--wait-pid {pid}",
                     UseShellExecute = true,
                     Verb = "runas",
                     WorkingDirectory = Path.GetDirectoryName(exe) ?? ""
                 });
-                if (p == null) return false;
+                return p != null;
+            }
+            catch (Exception ex)
+            {
+                Log("AutoElevate: " + ex.Message);
+                return false;
+            }
+        }
+
+        /// <summary>Перезапускает панель с правами администратора через стандартный запрос UAC Windows.</summary>
+        public static bool RestartAsAdmin()
+        {
+            string exe = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) return false;
+            try
+            {
+                if (!TryStartElevatedWait(Environment.ProcessId)) return false;
                 try { SystemTaskbar.Restore(); } catch { }
                 try { _mutex?.ReleaseMutex(); _mutex?.Dispose(); _mutex = null; } catch { }
                 Current?.Shutdown();

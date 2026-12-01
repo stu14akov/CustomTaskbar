@@ -327,6 +327,16 @@ namespace CustomTaskbar
             Toggle("Горячие клавиши Win + 1..9", "Переключение и запуск закреплённых приложений с клавиатуры", nameof(Theme.WinNumberShortcuts));
             Toggle(Lang.Get("Beh_AutoHide"), Lang.Get("Beh_AutoHideDesc"), nameof(Theme.AutoHide));
             Toggle(Lang.Get("Beh_AutoStart"), null, nameof(Theme.AutoStart));
+            var adminToggle = new CheckBox { Style = (Style)Resources["ToggleSwitch"], IsChecked = T.AlwaysRunAsAdmin };
+            adminToggle.Click += (_, _) =>
+            {
+                T.AlwaysRunAsAdmin = adminToggle.IsChecked == true;
+                Changed();
+                if (T.AlwaysRunAsAdmin && !Native.IsSelfElevated()) App.RestartAsAdmin();
+            };
+            Card("Всегда запускать от имени администратора",
+                "Для сворачивания и разворачивания окон администратора (Happ, Диспетчер задач и игр). При автозапуске создаётся задача без UAC при входе.",
+                adminToggle);
             if (Native.IsSelfElevated())
                 ActionRow("Права администратора", "Панель запущена от имени администратора — управление окнами Happ, Диспетчера задач и игр активно", "Активно", () => { });
             else

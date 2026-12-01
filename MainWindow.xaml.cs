@@ -351,7 +351,7 @@ namespace CustomTaskbar
             _calendarPopup?.ApplyLiveTheme(t);
             _hoverTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(t.PreviewDelay, 0, 3000) + 1);
             UpdateWinKeyHook();
-            ApplyAutoStart(t.AutoStart);
+            ApplyAutoStart(t.AutoStart, t.AlwaysRunAsAdmin);
             ApplyLocalization();
             UpdateEventEffect();
         }
@@ -546,18 +546,129 @@ namespace CustomTaskbar
         }
 
         private (int, int, int) _lastShape;
-        private static bool? _autoStartApplied;
+        private static (bool on, bool adminTask)? _autoStartApplied;
+        private static readonly object _autoStartLock = new();
 
-        private static void ApplyAutoStart(bool on)
+        private static void ApplyAutoStart(bool on, bool alwaysAdmin)
         {
-            if (_autoStartApplied == on) return;
-            _autoStartApplied = on;
+            bool wantAdminTask = on && alwaysAdmin && Native.IsSelfElevated();
+            var desired = (on, wantAdminTask);
+            if (_autoStartApplied == desired) return;
+            _autoStartApplied = desired;
+
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                lock (_autoStartLock)
+                {
+                    string exe = Environment.ProcessPath;
+                    if (string.IsNullOrEmpty(exe)) return;
+                    bool taskOk = false;
+
+                    if (wantAdminTask)
+                    {
+                        taskOk = TryRegisterAdminStartupTask(App.AppId, exe);
+                        if (taskOk) DeleteRunRegistryValue(App.AppId);
+                    }
+                    else
+                    {
+                        TryDeleteStartupTask(App.AppId);
+                    }
+
+                    if (on && (!wantAdminTask || !taskOk))
+                    {
+                        try
+                        {
+                            using var run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
+                            run?.SetValue(App.AppId, $"\"{exe}\"");
+                        }
+                        catch { }
+                    }
+                    else if (!on)
+                    {
+                        DeleteRunRegistryValue(App.AppId);
+                    }
+                }
+            });
+        }
+
+        private static void DeleteRunRegistryValue(string name)
+        {
             try
             {
                 using var run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
-                if (run == null) return;
-                if (on) run.SetValue("CustomTaskbar", $"\"{Environment.ProcessPath}\"");
-                else if (run.GetValue("CustomTaskbar") != null) run.DeleteValue("CustomTaskbar");
+                if (run?.GetValue(name) != null) run.DeleteValue(name);
+            }
+            catch { }
+        }
+
+        private static bool TryRegisterAdminStartupTask(string taskName, string exePath)
+        {
+            string xmlPath = Path.Combine(Path.GetTempPath(), $"{taskName}_task.xml");
+            try
+            {
+                string user = System.Security.SecurityElement.Escape(System.Security.Principal.WindowsIdentity.GetCurrent().Name);
+                string cmd = System.Security.SecurityElement.Escape(exePath);
+                string workDir = System.Security.SecurityElement.Escape(Path.GetDirectoryName(exePath) ?? "");
+                string xml =
+$@"<?xml version=""1.0"" encoding=""UTF-16""?>
+<Task version=""1.2"" xmlns=""http://schemas.microsoft.com/windows/2004/02/mit/task"">
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{user}</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id=""Author"">
+      <UserId>{user}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</StartWhenAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context=""Author"">
+    <Exec>
+      <Command>{cmd}</Command>
+      <WorkingDirectory>{workDir}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>";
+                File.WriteAllText(xmlPath, xml, System.Text.Encoding.Unicode);
+                using var p = Process.Start(new ProcessStartInfo("schtasks.exe", $"/Create /F /TN \"{taskName}\" /XML \"{xmlPath}\"")
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false
+                });
+                return p != null && p.WaitForExit(4000) && p.ExitCode == 0;
+            }
+            catch { return false; }
+            finally
+            {
+                try { if (File.Exists(xmlPath)) File.Delete(xmlPath); } catch { }
+            }
+        }
+
+        private static void TryDeleteStartupTask(string taskName)
+        {
+            try
+            {
+                using var p = Process.Start(new ProcessStartInfo("schtasks.exe", $"/Delete /TN \"{taskName}\" /F")
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false
+                });
+                p?.WaitForExit(3000);
             }
             catch { }
         }
