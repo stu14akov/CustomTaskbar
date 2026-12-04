@@ -13,6 +13,12 @@ namespace CustomTaskbar
         public List<string> Pinned { get; set; } = new();
     }
 
+    public class StartPinPreset
+    {
+        public string Name { get; set; } = "Основной";
+        public List<string> Pins { get; set; } = new();
+    }
+
     public class MonitorConfig
     {
         public int? Height { get; set; }
@@ -151,6 +157,9 @@ namespace CustomTaskbar
         public bool StartSearchWeb { get; set; } = true;
         /// <summary>Apps pinned in Start: "shell:AppsFolder\AppId" or file paths.</summary>
         public List<string> StartPinned { get; set; } = new();
+        /// <summary>Пользовательские наборы программ меню «Пуск» (Основной, Работа, Игры и т.д.).</summary>
+        public string ActiveStartPreset { get; set; } = "Основной";
+        public List<StartPinPreset> StartPresets { get; set; } = new();
         /// <summary>Start shows the same pins as Windows' Start. Turns off when you pin or unpin in ours.
         /// Null: settings from an older version, not decided yet.</summary>
         public bool? StartSyncWithWindows { get; set; }
@@ -159,6 +168,8 @@ namespace CustomTaskbar
         public void KeepPersonal(Theme from)
         {
             StartPinned = from.StartPinned;
+            ActiveStartPreset = from.ActiveStartPreset ?? "Основной";
+            StartPresets = from.StartPresets ?? new();
             StartSyncWithWindows = from.StartSyncWithWindows;
             StartLayoutVersion = from.StartLayoutVersion;
             Language = from.Language;

@@ -339,7 +339,7 @@
 
             <!-- Center zone -->
             <StackPanel x:Name="ZoneCenterPanel" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center">
-                <Border x:Name="MediaWidgetBox" Margin="4,4,6,4" Visibility="Collapsed">
+                <Border x:Name="MediaWidgetBox" Margin="4,4,6,4" Visibility="Collapsed" MouseRightButtonUp="MediaWidget_RightClick" PreviewMouseWheel="MediaWidget_Wheel">
                     <StackPanel Orientation="Horizontal">
                         <Button x:Name="MediaPrevBtn" Style="{StaticResource BarButton}" Padding="6,0" Click="MediaPrev_Click" ToolTip="Предыдущий трек">
                             <TextBlock Style="{StaticResource Glyph}" Text="&#xE892;" FontSize="12"/>
@@ -350,10 +350,21 @@
                         <Button x:Name="MediaNextBtn" Style="{StaticResource BarButton}" Padding="6,0" Click="MediaNext_Click" ToolTip="Следующий трек">
                             <TextBlock Style="{StaticResource Glyph}" Text="&#xE893;" FontSize="12"/>
                         </Button>
-                        <StackPanel VerticalAlignment="Center" Margin="6,0,0,0" MaxWidth="180">
-                            <TextBlock x:Name="MediaTitle" Foreground="{DynamicResource Fg}" TextTrimming="CharacterEllipsis"/>
-                            <TextBlock x:Name="MediaArtist" Foreground="{DynamicResource Fg2}" TextTrimming="CharacterEllipsis" FontSize="11"/>
-                        </StackPanel>
+                        <Button x:Name="MediaInfoBtn" Style="{StaticResource BarButton}" Padding="6,0" Click="MediaSource_Click" ToolTip="Источник (ЛКМ: переключить, ПКМ: список)">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <StackPanel VerticalAlignment="Center" MaxWidth="170">
+                                    <TextBlock x:Name="MediaTitle" Foreground="{DynamicResource Fg}" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock x:Name="MediaArtist" Foreground="{DynamicResource Fg2}" TextTrimming="CharacterEllipsis" FontSize="11"/>
+                                </StackPanel>
+                                <Border x:Name="MediaSourceBadge" Visibility="Collapsed" Margin="6,0,0,0" Padding="5,2" CornerRadius="6"
+                                        Background="{DynamicResource HoverBrush}" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Style="{StaticResource Glyph}" Text="&#xE8AB;" FontSize="10" Margin="0,0,3,0"/>
+                                        <TextBlock x:Name="MediaSourceText" Foreground="{DynamicResource Fg}" FontSize="10" FontWeight="SemiBold"/>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </Button>
                     </StackPanel>
                 </Border>
                 <Button x:Name="StatsWidgetBox" Style="{StaticResource BarButton}" Click="TaskManager_Click" Visibility="Collapsed">

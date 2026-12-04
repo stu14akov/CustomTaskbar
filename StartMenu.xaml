@@ -123,11 +123,33 @@
         <!-- scrollbar hidden like Windows (wheel still scrolls) -->
         <ScrollViewer x:Name="HomeView" Grid.Row="1" Margin="0,16,0,0" VerticalScrollBarVisibility="Hidden">
             <StackPanel Margin="60,8,52,16">
-                <TextBlock x:Name="PinnedLabel" Text="Закреплено" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource SText}" Margin="0,0,0,12"/>
-                <UniformGrid x:Name="PinnedGrid" Columns="8" Margin="-14,0,-14,0" AllowDrop="True" Drop="Pinned_Drop"/>
+                <DockPanel Margin="0,0,0,12">
+                    <Button x:Name="PinPickerBtn" DockPanel.Dock="Right" Style="{StaticResource LinkBtn}" Click="PinPicker_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE710;" FontFamily="{StaticResource IconFont}" FontSize="10" Margin="0,1,6,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="PinPickerText" Text="Закрепить" FontSize="12"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="StartPresetBtn" DockPanel.Dock="Right" Style="{StaticResource LinkBtn}" Click="StartPresetMenu_Click" Margin="0,0,4,0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock x:Name="StartPresetText" Text="Основной" FontSize="12"/>
+                            <TextBlock Text="&#xE70D;" FontFamily="{StaticResource IconFont}" FontSize="9" Margin="6,1,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                    <TextBlock x:Name="PinnedLabel" Text="Закреплено" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource SText}" VerticalAlignment="Center"/>
+                </DockPanel>
+                <UniformGrid x:Name="PinnedGrid" Columns="8" Margin="-14,0,-14,0"/>
 
-                <TextBlock x:Name="PinnedFoldersLabel" Text="Закреплённые папки" FontWeight="SemiBold" FontSize="13" Foreground="{DynamicResource SText}" Margin="0,16,0,8"/>
-                <WrapPanel x:Name="PinnedFoldersPanel" Margin="-4,0,-4,0" AllowDrop="True" Drop="PinnedFolders_Drop"/>
+                <DockPanel Margin="0,16,0,8">
+                    <Button x:Name="AddFolderBtn" DockPanel.Dock="Right" Style="{StaticResource LinkBtn}" Click="PinFolderBrowse_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE710;" FontFamily="{StaticResource IconFont}" FontSize="10" Margin="0,1,6,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="Добавить папку" FontSize="12"/>
+                        </StackPanel>
+                    </Button>
+                    <TextBlock x:Name="PinnedFoldersLabel" Text="Закреплённые папки" FontWeight="SemiBold" FontSize="13" Foreground="{DynamicResource SText}" VerticalAlignment="Center"/>
+                </DockPanel>
+                <WrapPanel x:Name="PinnedFoldersPanel" Margin="-4,0,-4,0" MinHeight="28" Background="Transparent" AllowDrop="True" Drop="PinnedFolders_Drop"/>
 
                 <DockPanel x:Name="RecommendedHeader" Margin="0,24,0,8">
                     <Button DockPanel.Dock="Right" Style="{StaticResource LinkBtn}" Click="ShowAllRecent_Click">
@@ -157,7 +179,10 @@
         <Grid x:Name="SearchView" Grid.Row="1" Margin="32,16,32,0" Visibility="Collapsed">
             <ListBox x:Name="ResultsList" Background="Transparent" BorderThickness="0"
                      ItemContainerStyle="{StaticResource ResultItem}" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                     MouseLeftButtonUp="Results_Click">
+                     MouseLeftButtonUp="Results_Click" ContextMenuOpening="Results_ContextMenuOpening">
+                <ListBox.ContextMenu>
+                    <ContextMenu/>
+                </ListBox.ContextMenu>
                 <ListBox.ItemTemplate>
                     <DataTemplate>
                         <StackPanel Orientation="Horizontal">
@@ -175,6 +200,108 @@
                     </DataTemplate>
                 </ListBox.ItemTemplate>
             </ListBox>
+        </Grid>
+
+        <!-- PIN PICKER VIEW -->
+        <Grid x:Name="PinPickerView" Grid.Row="1" Margin="52,16,52,8" Visibility="Collapsed">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <DockPanel Margin="0,0,0,10">
+                <Button DockPanel.Dock="Left" Style="{StaticResource LinkBtn}" Click="PinPickerBack_Click" Padding="8,5">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE72B;" FontFamily="{StaticResource IconFont}" FontSize="11" Margin="0,1,8,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="Назад" FontSize="13" FontWeight="SemiBold"/>
+                    </StackPanel>
+                </Button>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Style="{StaticResource LinkBtn}" Click="PinFolderBrowse_Click" Margin="0,0,4,0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE8B7;" FontFamily="{StaticResource IconFont}" FontSize="12" Margin="0,1,6,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="Выбрать папку..." FontSize="12"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource LinkBtn}" Click="PinPickerBrowse_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE7C3;" FontFamily="{StaticResource IconFont}" FontSize="12" Margin="0,1,6,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="Выбрать файл..." FontSize="12"/>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+                <TextBlock Text="Закрепить программы" FontWeight="SemiBold" FontSize="14"
+                           Foreground="{DynamicResource SText}" VerticalAlignment="Center" Margin="12,0,0,0"/>
+            </DockPanel>
+
+            <Border Grid.Row="1" Margin="0,0,0,10" Height="32" CornerRadius="16" Background="{DynamicResource SSearch}"
+                    BorderBrush="{DynamicResource SLine}" BorderThickness="1">
+                <Grid>
+                    <TextBlock Text="&#xE721;" FontFamily="{StaticResource IconFont}" FontSize="12" Margin="14,0,0,0"
+                               VerticalAlignment="Center" HorizontalAlignment="Left" Foreground="{DynamicResource SAccent}" IsHitTestVisible="False"/>
+                    <TextBox x:Name="PinPickerSearchBox" Margin="36,0,14,0" VerticalAlignment="Center" Background="Transparent"
+                             BorderThickness="0" Foreground="{DynamicResource SText}" CaretBrush="{DynamicResource SText}"
+                             FontSize="12" TextChanged="PinPickerSearch_TextChanged"/>
+                    <TextBlock x:Name="PinPickerSearchHint" Text="Поиск среди панели задач, Рабочего стола и всех программ..."
+                               Margin="38,0,14,0" VerticalAlignment="Center" FontSize="12"
+                               Foreground="{DynamicResource SText2}" IsHitTestVisible="False"/>
+                </Grid>
+            </Border>
+
+            <StackPanel Grid.Row="2" Margin="0,0,0,8">
+                <WrapPanel x:Name="StartPresetsWrap" Margin="0,0,0,4"/>
+                <Border x:Name="NewPresetBar" Visibility="Collapsed" Background="{DynamicResource SCard}"
+                        CornerRadius="{DynamicResource TileCorner}" Padding="8,6" Margin="0,2,0,6">
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right" Style="{StaticResource LinkBtn}" Padding="8,4" Margin="4,0,0,0" Click="NewPresetCancel_Click">
+                            <TextBlock Text="Отмена" FontSize="11"/>
+                        </Button>
+                        <Button DockPanel.Dock="Right" Style="{StaticResource LinkBtn}" Padding="8,4" Margin="4,0,0,0" Click="NewPresetEmpty_Click">
+                            <TextBlock Text="Создать пустой" FontSize="11"/>
+                        </Button>
+                        <Button DockPanel.Dock="Right" Style="{StaticResource LinkBtn}" Padding="8,4" Margin="4,0,0,0" Click="NewPresetFromCurrent_Click">
+                            <TextBlock Text="Сохранить текущие" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SAccent}"/>
+                        </Button>
+                        <Grid>
+                            <TextBox x:Name="NewPresetNameBox" Background="Transparent" BorderThickness="0"
+                                     Foreground="{DynamicResource SText}" CaretBrush="{DynamicResource SText}"
+                                     FontSize="12" VerticalAlignment="Center" TextChanged="NewPresetName_TextChanged" PreviewKeyDown="NewPresetName_KeyDown"/>
+                            <TextBlock x:Name="NewPresetNameHint" Text="Название (напр. Учёба, Стрим, Монтаж)..."
+                                       FontSize="12" Foreground="{DynamicResource SText2}" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                        </Grid>
+                    </DockPanel>
+                </Border>
+                <WrapPanel>
+                    <Button Style="{StaticResource Tile}" Margin="0,0,8,4" Padding="10,6"
+                            Background="{DynamicResource SCard}" Click="PinPickerSavePreset_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE74E;" FontFamily="{StaticResource IconFont}" FontSize="12" Margin="0,1,6,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="Сохранить текущий набор" FontSize="12" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource Tile}" Margin="0,0,8,4" Padding="10,6"
+                            Background="{DynamicResource SCard}" Click="PinPickerNewPreset_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE710;" FontFamily="{StaticResource IconFont}" FontSize="11" Margin="0,1,6,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="Новый набор..." FontSize="12" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="PinPickerDedupeBtn" Style="{StaticResource Tile}" Margin="0,0,8,4" Padding="10,6"
+                            Background="{DynamicResource SCard}" Click="PinPickerDedupe_Click" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE74D;" FontFamily="{StaticResource IconFont}" FontSize="12" Margin="0,1,6,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="PinPickerDedupeText" Text="Убрать дубли" FontSize="12" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                    <TextBlock x:Name="PinPickerStatus" FontSize="12" Foreground="{DynamicResource SAccent}"
+                               VerticalAlignment="Center" Margin="4,0,0,4"/>
+                </WrapPanel>
+            </StackPanel>
+
+            <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel x:Name="PinPickerList" Margin="0,0,4,8"/>
+            </ScrollViewer>
         </Grid>
 
         <!-- footer: user + folders + settings + power -->

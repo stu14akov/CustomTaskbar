@@ -48,6 +48,7 @@ namespace CustomTaskbar
         private static readonly System.Collections.Concurrent.ConcurrentQueue<(Image img, string parsing, int px, Dispatcher disp)> _iconQueue = new();
         private static int _iconWorkerRunning;
         private NewYearEffect _newYear;
+        private bool _suppressDeactivate;
         public DateTime HiddenAt { get; private set; }
 
         public StartMenu(MainWindow owner)
@@ -62,16 +63,21 @@ namespace CustomTaskbar
                 WindowTracker.Ignored.Add(_hwnd);
                 long ex = Native.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE).ToInt64();
                 Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, (IntPtr)(ex | Native.WS_EX_TOOLWINDOW));
+                Native.EnableAdminDrop(_hwnd);
+                HwndSource.FromHwnd(_hwnd)?.AddHook(StartWndProc);
                 ApplyBackdrop();
             };
             new WindowInteropHelper(this).EnsureHandle();
-            Deactivated += (_, _) => HideMenu(restorePrevious: false);
+            Deactivated += (_, _) => { if (!_suppressDeactivate) HideMenu(restorePrevious: false); };
             Closed += (_, _) => _outsideWatcher?.Stop();
             PreviewKeyDown += (_, e) =>
             {
                 if (e.Key == Key.Escape)
                 {
-                    if (SearchBox.Text.Length > 0) SearchBox.Text = "";
+                    if (PinPickerView.Visibility == Visibility.Visible && NewPresetBar.Visibility == Visibility.Visible) NewPresetBar.Visibility = Visibility.Collapsed;
+                    else if (PinPickerView.Visibility == Visibility.Visible && PinPickerSearchBox.Text.Length > 0) PinPickerSearchBox.Text = "";
+                    else if (SearchBox.Text.Length > 0) SearchBox.Text = "";
+                    else if (PinPickerView.Visibility == Visibility.Visible) ShowView(HomeView);
                     else if (_category != null) { _category = null; BuildAll(); }
                     else HideMenu(restorePrevious: true);
                     e.Handled = true;
@@ -320,7 +326,7 @@ namespace CustomTaskbar
 
         private void OnGlobalMouseDownOutside(int x, int y)
         {
-            if (!IsVisible) return;
+            if (!IsVisible || _suppressDeactivate) return;
             // Контекстное меню «Пуск» — отдельное окно нашего процесса: клик по нему не закрывает меню.
             IntPtr hit = Native.WindowFromPoint(new Native.POINT { X = x, Y = y });
             if (hit != IntPtr.Zero)
@@ -396,6 +402,7 @@ namespace CustomTaskbar
         {
             HomeView.Visibility = v == HomeView ? Visibility.Visible : Visibility.Collapsed;
             SearchView.Visibility = v == SearchView ? Visibility.Visible : Visibility.Collapsed;
+            PinPickerView.Visibility = v == PinPickerView ? Visibility.Visible : Visibility.Collapsed;
         }
 
         // ================= apps & icons =================
@@ -457,9 +464,14 @@ namespace CustomTaskbar
 
         private static string AppParsing(string id) => @"shell:AppsFolder\" + id;
 
-        public static void Launch(string target, bool admin = false)
+        public void Launch(string target, bool admin = false)
         {
-            try { Native.LaunchShellTarget(target, asAdmin: admin); }
+            try
+            {
+                var moveNewWindow = WindowTracker.CaptureWindowScreenMover(_owner?.CurrentScreen);
+                Native.LaunchShellTarget(target, asAdmin: admin);
+                moveNewWindow();
+            }
             catch (Exception ex) { App.Log("start launch: " + ex.Message); }
         }
 
@@ -468,7 +480,11 @@ namespace CustomTaskbar
             if (pin.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
             {
                 string id = pin.Substring(pin.IndexOf('\\') + 1);
-                return ShellApps.All().FirstOrDefault(kv => string.Equals(kv.Value, id, StringComparison.OrdinalIgnoreCase)).Key ?? id;
+                var found = ShellApps.All().FirstOrDefault(kv => string.Equals(kv.Value, id, StringComparison.OrdinalIgnoreCase)).Key;
+                if (!string.IsNullOrEmpty(found)) return found;
+                if (id.Contains("Photos", StringComparison.OrdinalIgnoreCase))
+                    return Lang.Code == "ru" ? "Фотографии" : "Photos";
+                return id;
             }
             return Path.GetFileNameWithoutExtension(pin);
         }
@@ -512,7 +528,7 @@ namespace CustomTaskbar
                     });
                 });
             }
-            if (T.StartPinned.Count > 0) return;
+            if (T.StartPinned.Count > 0 || (T.StartPresets != null && T.StartPresets.Count > 0) || T.StartSyncWithWindows == false) return;
             T.StartPinned.AddRange(DefaultPins());
             T.Save();
         }
@@ -535,18 +551,75 @@ namespace CustomTaskbar
             return pins;
         }
 
+        internal void RefreshPinnedFromHost()
+        {
+            _pinnedKey = null;
+            BuildPinned();
+        }
+
         private void BuildPinned()
         {
             EnsureDefaultPins();
+            TaskbarHost.EnsureStartPresets();
+            if (StartPresetText != null)
+                StartPresetText.Text = T.ActiveStartPreset ?? "Основной";
             PinnedGrid.Columns = Math.Clamp(T.StartColumns, 3, 10);
             PinnedGrid.Children.Clear();
-            int max = PinnedGrid.Columns * Math.Clamp(T.StartRows, 1, 6);
-            foreach (var pin in T.StartPinned.Take(max))
+            foreach (var pin in T.StartPinned)
             {
                 var tile = MakeTile(pin, NameOf(pin));
                 PinnedGrid.Children.Add(tile);
             }
             BuildPinnedFolders();
+        }
+
+        private static List<string> DefaultPinnedFolders() => new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"),
+            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+        }.Where(Directory.Exists).ToList();
+
+        private void PinStartFolder(string dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return;
+            if (T.StartPinnedFolders.Count == 0)
+                T.StartPinnedFolders.AddRange(DefaultPinnedFolders());
+            if (!T.StartPinnedFolders.Contains(dir, StringComparer.OrdinalIgnoreCase))
+            {
+                T.StartPinnedFolders.Add(dir);
+                T.Save();
+            }
+            BuildPinnedFolders();
+        }
+
+        private void PinFolderBrowse_Click(object sender, RoutedEventArgs e)
+        {
+            _suppressDeactivate = true;
+            _outsideWatcher?.Stop();
+            try
+            {
+                var dlg = new Microsoft.Win32.OpenFolderDialog
+                {
+                    Title = "Выберите папку для закрепления в Пуске",
+                    InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+                };
+                if (dlg.ShowDialog(this) == true && Directory.Exists(dlg.FolderName))
+                {
+                    PinStartFolder(dlg.FolderName);
+                    if (PinPickerView.Visibility == Visibility.Visible)
+                        PinPickerStatus.Text = $"Папка закреплена: {Path.GetFileName(dlg.FolderName.TrimEnd('\\'))}";
+                }
+            }
+            finally
+            {
+                _suppressDeactivate = false;
+                if (IsVisible)
+                {
+                    ForceForeground();
+                    _outsideWatcher?.Start();
+                }
+            }
         }
 
         private void BuildPinnedFolders()
@@ -555,14 +628,21 @@ namespace CustomTaskbar
             PinnedFoldersPanel.Children.Clear();
             var folders = T.StartPinnedFolders ?? new();
             if (folders.Count == 0)
+                folders = DefaultPinnedFolders();
+
+            var panelCm = new ContextMenu();
+            var panelAdd = new MenuItem { Header = "Добавить папку...", Icon = Glyph("") };
+            panelAdd.Click += (_, _) => PinFolderBrowse_Click(null, null);
+            panelCm.Items.Add(panelAdd);
+            var panelReset = new MenuItem { Header = "Восстановить стандартные папки", Icon = Glyph("") };
+            panelReset.Click += (_, _) =>
             {
-                folders = new System.Collections.Generic.List<string>
-                {
-                    Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"),
-                    Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
-                }.Where(Directory.Exists).ToList();
-            }
+                T.StartPinnedFolders = DefaultPinnedFolders();
+                T.Save();
+                BuildPinnedFolders();
+            };
+            panelCm.Items.Add(panelReset);
+            PinnedFoldersPanel.ContextMenu = panelCm;
 
             foreach (var dir in folders)
             {
@@ -589,7 +669,10 @@ namespace CustomTaskbar
                 btn.Click += (_, _) => { HideMenu(); Launch(path); };
                 AttachFileDrag(btn, path);
                 var cm = new ContextMenu();
-                var unpin = new MenuItem { Header = "Убрать папку" };
+                var addMore = new MenuItem { Header = "Добавить папку...", Icon = Glyph("") };
+                addMore.Click += (_, _) => PinFolderBrowse_Click(null, null);
+                cm.Items.Add(addMore);
+                var unpin = new MenuItem { Header = "Убрать папку", Icon = Glyph("") };
                 unpin.Click += (_, _) =>
                 {
                     if (T.StartPinnedFolders.Count == 0) T.StartPinnedFolders.AddRange(folders);
@@ -603,11 +686,22 @@ namespace CustomTaskbar
             }
         }
 
-        private void Pinned_Drop(object sender, DragEventArgs e)
+        private IntPtr StartWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
-            if (e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
-            bool folderChanged = false, pinChanged = false;
+            const int WM_DROPFILES = 0x0233;
+            if (msg == WM_DROPFILES && wParam != IntPtr.Zero)
+            {
+                string[] files = Native.ReadDroppedPaths(wParam);
+                if (files.Length > 0) Dispatcher.BeginInvoke(() => AddDroppedPaths(files));
+                handled = true;
+            }
+            return IntPtr.Zero;
+        }
+
+        private void AddDroppedPaths(string[] files)
+        {
+            if (files == null || files.Length == 0) return;
+            bool folderChanged = false;
             foreach (var f in files)
             {
                 if (Directory.Exists(f))
@@ -618,14 +712,453 @@ namespace CustomTaskbar
                         folderChanged = true;
                     }
                 }
-                else if (File.Exists(f) && !T.StartPinned.Contains(f, StringComparer.OrdinalIgnoreCase))
+                else if (File.Exists(f) && !TaskbarHost.IsPinnedToStart(f))
                 {
-                    T.StartPinned.Add(f);
-                    T.StartSyncWithWindows = false;
-                    pinChanged = true;
+                    TaskbarHost.ToggleStartPin(f);
                 }
             }
-            if (folderChanged || pinChanged) { T.Save(); BuildPinned(); }
+            if (folderChanged) { T.Save(); BuildPinnedFolders(); }
+        }
+
+        private List<(string name, string target)> _pinCatalogCache;
+
+        private void StartPresetMenu_Click(object sender, RoutedEventArgs e)
+        {
+            TaskbarHost.EnsureStartPresets();
+            var m = new ContextMenu { PlacementTarget = StartPresetBtn, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+            foreach (var ws in T.StartPresets)
+            {
+                string wsName = ws.Name;
+                bool active = string.Equals(wsName, T.ActiveStartPreset, StringComparison.OrdinalIgnoreCase);
+                int cnt = active ? T.StartPinned.Count : (ws.Pins?.Count ?? 0);
+                var mi = new MenuItem
+                {
+                    Header = $"{wsName} ({cnt})",
+                    IsChecked = active
+                };
+                mi.Click += (_, _) => TaskbarHost.SwitchStartPreset(wsName);
+                m.Items.Add(mi);
+            }
+            m.Items.Add(new Separator());
+            var edit = new MenuItem { Header = "Настроить наборы...", Icon = Glyph("") };
+            edit.Click += (_, _) => PinPicker_Click(null, null);
+            m.Items.Add(edit);
+            m.IsOpen = true;
+        }
+
+        private void PinPicker_Click(object sender, RoutedEventArgs e)
+        {
+            TaskbarHost.EnsureStartPresets();
+            PinPickerStatus.Text = "";
+            PinPickerSearchBox.Text = "";
+            PinPickerSearchHint.Visibility = Visibility.Visible;
+            NewPresetBar.Visibility = Visibility.Collapsed;
+            BuildPinPickerList();
+            ShowView(PinPickerView);
+            PinPickerSearchBox.Focus();
+        }
+
+        private void PinPickerBack_Click(object sender, RoutedEventArgs e) => ShowView(HomeView);
+
+        private void PinPickerSearch_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            PinPickerSearchHint.Visibility = string.IsNullOrEmpty(PinPickerSearchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+            BuildPinPickerList();
+        }
+
+        private void PinPickerDedupe_Click(object sender, RoutedEventArgs e)
+        {
+            int removed = TaskbarHost.DeduplicateStartPins();
+            PinPickerStatus.Text = removed > 0
+                ? $"Удалено дубликатов: {removed}"
+                : "Дубликаты не найдены";
+            BuildPinPickerList();
+        }
+
+        private void PinPickerSavePreset_Click(object sender, RoutedEventArgs e)
+        {
+            TaskbarHost.EnsureStartPresets();
+            string cur = T.ActiveStartPreset ?? "Основной";
+            TaskbarHost.SaveCurrentToStartPreset(cur);
+            PinPickerStatus.Text = $"Сохранено в «{cur}» ({T.StartPinned.Count})";
+            BuildPinPickerList();
+        }
+
+        private void PinPickerNewPreset_Click(object sender, RoutedEventArgs e)
+        {
+            NewPresetNameBox.Text = "";
+            NewPresetNameHint.Visibility = Visibility.Visible;
+            NewPresetBar.Visibility = NewPresetBar.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+            if (NewPresetBar.Visibility == Visibility.Visible) NewPresetNameBox.Focus();
+        }
+
+        private void NewPresetName_TextChanged(object sender, TextChangedEventArgs e) =>
+            NewPresetNameHint.Visibility = string.IsNullOrEmpty(NewPresetNameBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+
+        private void NewPresetName_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Enter) { CreatePresetFromBox(copyCurrent: true); e.Handled = true; }
+        }
+
+        private void NewPresetFromCurrent_Click(object sender, RoutedEventArgs e) => CreatePresetFromBox(copyCurrent: true);
+        private void NewPresetEmpty_Click(object sender, RoutedEventArgs e) => CreatePresetFromBox(copyCurrent: false);
+        private void NewPresetCancel_Click(object sender, RoutedEventArgs e) => NewPresetBar.Visibility = Visibility.Collapsed;
+
+        private void CreatePresetFromBox(bool copyCurrent)
+        {
+            string name = (NewPresetNameBox.Text ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                PinPickerStatus.Text = "Введите название набора";
+                NewPresetNameBox.Focus();
+                return;
+            }
+            TaskbarHost.CreateStartPreset(name, copyCurrent);
+            NewPresetBar.Visibility = Visibility.Collapsed;
+            PinPickerStatus.Text = copyCurrent
+                ? $"Набор «{name}» сохранён ({T.StartPinned.Count})"
+                : $"Создан пустой набор «{name}» — выберите программы ниже";
+            BuildPinPickerList();
+        }
+
+        private void BuildStartPresetChips()
+        {
+            TaskbarHost.EnsureStartPresets();
+            StartPresetsWrap.Children.Clear();
+            foreach (var ws in T.StartPresets)
+            {
+                string wsName = ws.Name;
+                bool active = string.Equals(wsName, T.ActiveStartPreset, StringComparison.OrdinalIgnoreCase);
+                int cnt = active ? T.StartPinned.Count : (ws.Pins?.Count ?? 0);
+
+                var tb = new TextBlock
+                {
+                    Text = (active ? "✓ " : "") + $"{wsName} ({cnt})",
+                    FontSize = 12,
+                    FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
+                    Foreground = (Brush)Resources[active ? "SAccent" : "SText"]
+                };
+                var btn = new Button
+                {
+                    Content = tb,
+                    Style = (Style)Resources["Tile"],
+                    Background = (Brush)Resources[active ? "SHover" : "SCard"],
+                    Padding = new Thickness(12, 6, 12, 6),
+                    Margin = new Thickness(0, 0, 6, 6),
+                    ToolTip = "ЛКМ — переключить набор, ПКМ — сохранить / очистить / удалить"
+                };
+                btn.Click += (_, _) =>
+                {
+                    TaskbarHost.SwitchStartPreset(wsName);
+                    PinPickerStatus.Text = $"Активен: «{wsName}» ({T.StartPinned.Count})";
+                    BuildPinPickerList();
+                };
+
+                var cm = new ContextMenu();
+                var saveInto = new MenuItem { Header = $"Сохранить текущие в «{wsName}»", Icon = Glyph("") };
+                saveInto.Click += (_, _) =>
+                {
+                    TaskbarHost.SaveCurrentToStartPreset(wsName);
+                    PinPickerStatus.Text = $"Сохранено в «{wsName}» ({T.StartPinned.Count})";
+                    BuildPinPickerList();
+                };
+                cm.Items.Add(saveInto);
+
+                var clearItem = new MenuItem { Header = $"Очистить набор «{wsName}»", Icon = Glyph("") };
+                clearItem.Click += (_, _) =>
+                {
+                    if (!active) TaskbarHost.SwitchStartPreset(wsName);
+                    TaskbarHost.ClearActiveStartPresetPins();
+                    PinPickerStatus.Text = $"Набор «{wsName}» очищен";
+                    BuildPinPickerList();
+                };
+                cm.Items.Add(clearItem);
+
+                if (T.StartPresets.Count > 1)
+                {
+                    cm.Items.Add(new Separator());
+                    var delItem = new MenuItem { Header = $"Удалить набор «{wsName}»", Icon = Glyph("") };
+                    delItem.Click += (_, _) =>
+                    {
+                        if (TaskbarHost.DeleteStartPreset(wsName))
+                        {
+                            PinPickerStatus.Text = $"Удалён набор «{wsName}»";
+                            BuildPinPickerList();
+                        }
+                    };
+                    cm.Items.Add(delItem);
+                }
+                btn.ContextMenu = cm;
+                StartPresetsWrap.Children.Add(btn);
+            }
+        }
+
+        private void PinPickerBrowse_Click(object sender, RoutedEventArgs e)
+        {
+            _suppressDeactivate = true;
+            _outsideWatcher?.Stop();
+            try
+            {
+                var dlg = new Microsoft.Win32.OpenFileDialog
+                {
+                    Title = "Выберите программу или ярлык для закрепления в Пуске",
+                    Filter = "Программы и ярлыки (*.lnk;*.exe;*.url)|*.lnk;*.exe;*.url|Все файлы (*.*)|*.*",
+                    InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                    DereferenceLinks = false
+                };
+                if (dlg.ShowDialog(this) == true)
+                {
+                    string chosen = dlg.FileName;
+                    string resolved = chosen.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
+                        ? PinnedImport.ResolveTarget(chosen)
+                        : null;
+                    if (!string.IsNullOrEmpty(resolved) && Directory.Exists(resolved))
+                    {
+                        PinStartFolder(resolved);
+                        string fn = Path.GetFileName(resolved.TrimEnd('\\'));
+                        PinPickerStatus.Text = $"Папка закреплена: {(string.IsNullOrEmpty(fn) ? resolved : fn)}";
+                    }
+                    else if (Directory.Exists(chosen))
+                    {
+                        PinStartFolder(chosen);
+                        PinPickerStatus.Text = $"Папка закреплена: {Path.GetFileName(chosen.TrimEnd('\\'))}";
+                    }
+                    else if (File.Exists(chosen))
+                    {
+                        string match = TaskbarHost.FindStartPinMatch(chosen, checkTargetExe: true);
+                        if (match == null) TaskbarHost.ToggleStartPin(chosen);
+                        string name = Path.GetFileNameWithoutExtension(chosen);
+                        PinPickerStatus.Text = match != null ? $"Уже закреплено: {name}" : $"Закреплено: {name}";
+                    }
+                }
+            }
+            finally
+            {
+                _suppressDeactivate = false;
+                if (IsVisible)
+                {
+                    ForceForeground();
+                    _outsideWatcher?.Start();
+                }
+                BuildPinPickerList();
+            }
+        }
+
+        private List<(string name, string target)> GetPinCatalogApps()
+        {
+            if (_pinCatalogCache != null && ShellApps.IsReady) return _pinCatalogCache;
+            var list = new List<(string name, string target)>();
+            var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            var enumOpts = new EnumerationOptions { IgnoreInaccessible = true, RecurseSubdirectories = true };
+            foreach (var dir in new[] { Environment.GetFolderPath(Environment.SpecialFolder.Programs), Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms) })
+            {
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+                try
+                {
+                    foreach (var f in Directory.EnumerateFiles(dir, "*", enumOpts))
+                    {
+                        string ext = Path.GetExtension(f).ToLowerInvariant();
+                        if (ext is not (".lnk" or ".exe" or ".url")) continue;
+                        string name = Path.GetFileNameWithoutExtension(f);
+                        if (string.IsNullOrWhiteSpace(name)) continue;
+                        if (name.StartsWith("Удалить ", StringComparison.OrdinalIgnoreCase) ||
+                            name.Contains("Uninstall", StringComparison.OrdinalIgnoreCase) ||
+                            name.Equals("ReadMe", StringComparison.OrdinalIgnoreCase)) continue;
+                        string k = TaskbarHost.StartPinKey(f);
+                        if (seenKeys.Add(k)) list.Add((name, f));
+                    }
+                }
+                catch { }
+            }
+
+            foreach (var kv in ShellApps.All())
+            {
+                string target = AppParsing(kv.Value);
+                string k = TaskbarHost.StartPinKey(target);
+                if (seenKeys.Add(k)) list.Add((kv.Key, target));
+            }
+
+            list.Sort((a, b) => string.Compare(a.name, b.name, StringComparison.CurrentCultureIgnoreCase));
+            if (ShellApps.IsReady) _pinCatalogCache = list;
+            return list;
+        }
+
+        private static List<(string name, string target)> CollectDesktopApps()
+        {
+            var deskItems = new List<(string name, string target)>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var dir in new[] { Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory) })
+            {
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+                try
+                {
+                    foreach (var f in Directory.GetFiles(dir))
+                    {
+                        string ext = Path.GetExtension(f).ToLowerInvariant();
+                        if (ext is not (".lnk" or ".exe" or ".url")) continue;
+                        if (seen.Add(f))
+                        {
+                            string name = Path.GetFileNameWithoutExtension(f);
+                            deskItems.Add((string.IsNullOrWhiteSpace(name) ? Path.GetFileName(f) : name, f));
+                        }
+                    }
+                }
+                catch { }
+            }
+            deskItems.Sort((a, b) => string.Compare(a.name, b.name, StringComparison.CurrentCultureIgnoreCase));
+            return deskItems;
+        }
+
+        private void BuildPinPickerList()
+        {
+            PinPickerList.Children.Clear();
+            string q = (PinPickerSearchBox?.Text ?? "").Trim();
+            bool Matches((string name, string target) x) =>
+                q.Length == 0 ||
+                x.name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                x.target.Contains(q, StringComparison.OrdinalIgnoreCase);
+
+            BuildStartPresetChips();
+
+            int dups = TaskbarHost.CountStartPinDuplicates();
+            PinPickerDedupeBtn.Visibility = dups > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (dups > 0) PinPickerDedupeText.Text = $"Убрать дубли ({dups})";
+
+            var winTaskbar = PinnedImport.GetSystemPinned();
+            var shownKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            var barFiltered = winTaskbar
+                .Select(p => (name: Path.GetFileNameWithoutExtension(p), target: p))
+                .Where(Matches)
+                .ToList();
+            if (barFiltered.Count > 0)
+            {
+                AddPinPickerSection($"Нижняя панель задач Windows ({barFiltered.Count})", barFiltered);
+                foreach (var it in barFiltered) shownKeys.Add(TaskbarHost.StartPinKey(it.target));
+            }
+
+            var deskFiltered = CollectDesktopApps().Where(Matches).ToList();
+            if (deskFiltered.Count > 0)
+            {
+                AddPinPickerSection($"Рабочий стол ({deskFiltered.Count})", deskFiltered);
+                foreach (var it in deskFiltered) shownKeys.Add(TaskbarHost.StartPinKey(it.target));
+            }
+
+            var catalogFiltered = GetPinCatalogApps()
+                .Where(it => Matches(it) && !shownKeys.Contains(TaskbarHost.StartPinKey(it.target)))
+                .ToList();
+            if (catalogFiltered.Count > 0)
+            {
+                int total = catalogFiltered.Count;
+                var visible = q.Length == 0 && total > 80 ? catalogFiltered.Take(80).ToList() : catalogFiltered;
+                string title = q.Length == 0 && total > 80
+                    ? $"Все приложения (показано 80 из {total} — используйте поиск)"
+                    : $"Все приложения ({total})";
+                AddPinPickerSection(title, visible);
+            }
+
+            if (barFiltered.Count == 0 && deskFiltered.Count == 0 && catalogFiltered.Count == 0)
+            {
+                PinPickerList.Children.Add(new TextBlock
+                {
+                    Text = q.Length > 0
+                        ? $"Ничего не найдено по запросу «{q}». Можно выбрать файл вручную через «Выбрать файл...»."
+                        : "Ярлыки не найдены. Используйте кнопку «Выбрать файл...».",
+                    Foreground = (Brush)Resources["SText2"],
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 12, 0, 0)
+                });
+            }
+        }
+
+        private void AddPinPickerSection(string title, List<(string name, string target)> items)
+        {
+            PinPickerList.Children.Add(new TextBlock
+            {
+                Text = title,
+                FontWeight = FontWeights.SemiBold,
+                FontSize = 13,
+                Foreground = (Brush)Resources["SText"],
+                Margin = new Thickness(0, 8, 0, 8)
+            });
+            var grid = new UniformGrid { Columns = 2, Margin = new Thickness(-3, 0, -3, 10) };
+            foreach (var it in items)
+                grid.Children.Add(MakePinPickerCard(it.target, it.name));
+            PinPickerList.Children.Add(grid);
+        }
+
+        private Button MakePinPickerCard(string path, string displayName = null)
+        {
+            string match = TaskbarHost.FindStartPinMatch(path);
+            bool pinned = match != null;
+            string name = !string.IsNullOrWhiteSpace(displayName) ? displayName : Path.GetFileNameWithoutExtension(path);
+            if (string.IsNullOrWhiteSpace(name)) name = Path.GetFileName(path);
+
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var img = new Image { Width = 24, Height = 24, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+            SetIconAsync(img, path, 24);
+            Grid.SetColumn(img, 0);
+            row.Children.Add(img);
+
+            var titleTb = new TextBlock
+            {
+                Text = name,
+                FontSize = 12,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(titleTb, 1);
+            row.Children.Add(titleTb);
+
+            var badge = new TextBlock
+            {
+                Text = pinned ? "✓ В Пуске" : "+ Закрепить",
+                FontSize = 11,
+                FontWeight = pinned ? FontWeights.SemiBold : FontWeights.Normal,
+                Foreground = (Brush)Resources[pinned ? "SAccent" : "SText2"],
+                Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(badge, 2);
+            row.Children.Add(badge);
+
+            var btn = new Button
+            {
+                Content = row,
+                Style = (Style)Resources["Tile"],
+                Background = (Brush)Resources["SCard"],
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(3),
+                ToolTip = path
+            };
+            btn.Click += (_, _) =>
+            {
+                if (match != null)
+                {
+                    TaskbarHost.ToggleStartPin(match);
+                    PinPickerStatus.Text = $"Откреплено: {name}";
+                }
+                else
+                {
+                    TaskbarHost.ToggleStartPin(path);
+                    PinPickerStatus.Text = $"Закреплено: {name}";
+                }
+                BuildPinPickerList();
+            };
+            return btn;
+        }
+
+        private void Pinned_Drop(object sender, DragEventArgs e)
+        {
+            if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+            if (e.Data.GetData(DataFormats.FileDrop) is string[] files) AddDroppedPaths(files);
         }
 
         private void PinnedFolders_Drop(object sender, DragEventArgs e)
@@ -686,32 +1219,29 @@ namespace CustomTaskbar
         private ContextMenu AppMenu(string target, string name)
         {
             var m = new ContextMenu();
-            m.Opened += (_, _) =>
-            {
-                m.Items.Clear();
-                bool pinned = T.StartPinned.Contains(target);
-                var startPin = new MenuItem { Header = pinned ? Lang.Get("Start_UnpinStart") : Lang.Get("Start_PinStart"), Icon = Glyph(pinned ? "" : "") };
-                startPin.Click += (_, _) =>
-                {
-                    if (pinned) T.StartPinned.Remove(target); else T.StartPinned.Add(target);
-                    T.StartSyncWithWindows = false; // from now on this is the user's own list
-                    T.Save(); BuildPinned();
-                };
-                m.Items.Add(startPin);
-                var bar = new MenuItem { Header = Lang.Get("Start_PinTaskbar"), Icon = Glyph("") };
-                bar.Click += (_, _) => _owner.PinEntry(target);
-                m.Items.Add(bar);
-                if (!target.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
-                {
-                    var admin = new MenuItem { Header = Lang.Get("Start_RunAdmin"), Icon = Glyph("") };
-                    admin.Click += (_, _) => { HideMenu(); Launch(target, admin: true); };
-                    m.Items.Add(admin);
-                    var loc = new MenuItem { Header = Lang.Get("Start_OpenLocation"), Icon = Glyph("") };
-                    loc.Click += (_, _) => { HideMenu(); Process.Start("explorer.exe", $"/select,\"{target}\""); };
-                    m.Items.Add(loc);
-                }
-            };
+            m.Opened += (_, _) => PopulateAppMenu(m, target);
             return m;
+        }
+
+        private void PopulateAppMenu(ContextMenu m, string target)
+        {
+            m.Items.Clear();
+            bool pinned = TaskbarHost.IsPinnedToStart(target);
+            var startPin = new MenuItem { Header = pinned ? Lang.Get("Start_UnpinStart") : Lang.Get("Start_PinStart"), Icon = Glyph(pinned ? "" : "") };
+            startPin.Click += (_, _) => TaskbarHost.ToggleStartPin(target);
+            m.Items.Add(startPin);
+            var bar = new MenuItem { Header = Lang.Get("Start_PinTaskbar"), Icon = Glyph("") };
+            bar.Click += (_, _) => _owner.PinEntry(target);
+            m.Items.Add(bar);
+            if (!target.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
+            {
+                var admin = new MenuItem { Header = Lang.Get("Start_RunAdmin"), Icon = Glyph("") };
+                admin.Click += (_, _) => { HideMenu(); Launch(target, admin: true); };
+                m.Items.Add(admin);
+                var loc = new MenuItem { Header = Lang.Get("Start_OpenLocation"), Icon = Glyph("") };
+                loc.Click += (_, _) => { HideMenu(); Process.Start("explorer.exe", $"/select,\"{target}\""); };
+                m.Items.Add(loc);
+            }
         }
 
         private static TextBlock Glyph(string g) =>
@@ -1326,6 +1856,17 @@ namespace CustomTaskbar
         private void Results_Click(object sender, MouseButtonEventArgs e)
         {
             if (ResultsList.SelectedItem is ResultEntry r) { HideMenu(); r.Run?.Invoke(); }
+        }
+
+        private void Results_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+        {
+            if (ResultsList.ContextMenu is not ContextMenu m) { e.Handled = true; return; }
+            var dep = e.OriginalSource as DependencyObject;
+            while (dep != null && dep is not ListBoxItem) dep = VisualTreeHelper.GetParent(dep);
+            var entry = (dep as ListBoxItem)?.DataContext as ResultEntry ?? ResultsList.SelectedItem as ResultEntry;
+            if (entry == null || string.IsNullOrWhiteSpace(entry.PinKey)) { e.Handled = true; return; }
+            if (dep is ListBoxItem lbi) lbi.IsSelected = true;
+            PopulateAppMenu(m, entry.PinKey);
         }
 
         // ================= user & power =================

@@ -55,7 +55,7 @@ namespace CustomTaskbar
 
         private readonly DispatcherTimer _fastTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
         private readonly DispatcherTimer _slowTimer = new() { Interval = TimeSpan.FromSeconds(2) };
-        private readonly DispatcherTimer _widgetTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+        private readonly DispatcherTimer _widgetTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
         private readonly DispatcherTimer _hoverTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
         private readonly DispatcherTimer _hideTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
         private readonly DispatcherTimer _autoHideTimer = new() { Interval = TimeSpan.FromMilliseconds(15) };
@@ -330,6 +330,11 @@ namespace CustomTaskbar
             BellBox.Margin = new Thickness(t.ShowClock ? 10 : 0, 0, 0, 0);
             ShowDesktopBox.Visibility = Vis(t.ShowDesktopButton);
             MediaWidgetBox.Visibility = Visibility.Collapsed;
+            _lastMediaVisible = null;
+            _lastMediaTitle = null;
+            _lastMediaArtist = null;
+            _lastMediaGlyph = null;
+            _lastMediaArtistVisible = null;
             StatsWidgetBox.Visibility = Vis(t.WidgetStats);
             NetWidgetBox.Visibility = Vis(t.WidgetNetSpeed);
             WeatherWidgetBox.Visibility = Vis(t.WidgetWeather);
@@ -818,6 +823,17 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
                     if (_lastMediaArtistVisible != aVis) { _lastMediaArtistVisible = aVis; MediaArtist.Visibility = Vis(aVis); }
                     string mGlyph = playing ? "" : "";
                     if (_lastMediaGlyph != mGlyph) { _lastMediaGlyph = mGlyph; MediaPlayGlyph.Text = mGlyph; }
+                    MediaSourceBadge.Visibility = snap.MediaCount > 1 ? Visibility.Visible : Visibility.Collapsed;
+                    if (snap.MediaCount > 1 && MediaSourceText.Text != snap.MediaIndexText)
+                        MediaSourceText.Text = snap.MediaIndexText;
+                    string appPrefix = !string.IsNullOrWhiteSpace(snap.MediaAppLabel) ? snap.MediaAppLabel + ": " : "";
+                    string tipLine = string.IsNullOrWhiteSpace(artist) || string.Equals(artist, snap.MediaAppLabel, StringComparison.OrdinalIgnoreCase)
+                        ? $"{appPrefix}{title}"
+                        : $"{appPrefix}{title} — {artist}";
+                    string fullTip = snap.MediaCount > 1
+                        ? $"{tipLine}\nЛКМ: переключить источник ({snap.MediaIndexText}), ПКМ: список"
+                        : $"{tipLine}\nПКМ: источники";
+                    if (!Equals(MediaInfoBtn.ToolTip, fullTip)) MediaInfoBtn.ToolTip = fullTip;
                 }
             }
             else if (_lastMediaVisible != false)
@@ -861,6 +877,39 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
         private void MediaPrev_Click(object sender, RoutedEventArgs e) => TelemetryService.Media.Previous();
         private void MediaPlay_Click(object sender, RoutedEventArgs e) { TelemetryService.Media.PlayPause(); UpdateWidgets(); }
         private void MediaNext_Click(object sender, RoutedEventArgs e) => TelemetryService.Media.Next();
+        private void MediaSource_Click(object sender, RoutedEventArgs e) { TelemetryService.Media.NextSource(); UpdateWidgets(); }
+        private void MediaWidget_Wheel(object sender, MouseWheelEventArgs e)
+        {
+            if (TelemetryService.Current.MediaCount < 2) return;
+            TelemetryService.Media.NextSource(e.Delta < 0 ? 1 : -1);
+            UpdateWidgets();
+            e.Handled = true;
+        }
+
+        private void MediaWidget_RightClick(object sender, MouseButtonEventArgs e)
+        {
+            var list = TelemetryService.Media.GetSources();
+            if (list.Count == 0) return;
+            var menu = new ContextMenu();
+            foreach (var (key, title, app, playing, active) in list)
+            {
+                string state = playing ? "▶" : "⏸";
+                var mi = new MenuItem
+                {
+                    Header = $"{state} {app}: {title}",
+                    IsChecked = active,
+                    Icon = active
+                        ? new TextBlock { Text = "✓", FontSize = 13, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center }
+                        : null
+                };
+                string k = key;
+                mi.Click += (_, _) => { TelemetryService.Media.SelectSource(k); UpdateWidgets(); };
+                menu.Items.Add(mi);
+            }
+            menu.PlacementTarget = MediaInfoBtn;
+            menu.IsOpen = true;
+            e.Handled = true;
+        }
 
         // ================= Placement =================
 
@@ -1708,7 +1757,7 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
                 int i = item.Windows.IndexOf(effectiveFg);
                 IntPtr target = i >= 0 && item.Windows.Count > 1 ? item.Windows[(i + 1) % item.Windows.Count] : item.Hwnd;
                 ActivateTargetWindow(i >= 0 && item.Windows.Count > 1 ? target : (i >= 0 ? effectiveFg : target),
-                    item.Title ?? item.AppName, effectiveFg);
+                    item.Title ?? item.AppName, effectiveFg, wasActive: item.IsActive);
                 _tracker.Refresh();
                 UpdateFullscreen();
                 return;
@@ -1718,9 +1767,9 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
             ShowPreviewFor(_hoverButton, force: true);
         }
 
-        private void ActivateTargetWindow(IntPtr h, string appName, IntPtr fgBeforeClick)
+        private void ActivateTargetWindow(IntPtr h, string appName, IntPtr fgBeforeClick, bool wasActive = false)
         {
-            var outcome = WindowTracker.ActivateWindow(h, fgBeforeClick, _hwnd);
+            var outcome = WindowTracker.ActivateWindow(h, fgBeforeClick, _hwnd, wasActive);
             if (outcome == Native.ActivateOutcome.ElevatedBlocked && !_shownElevatedHint)
             {
                 _shownElevatedHint = true;
@@ -1886,6 +1935,13 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
 
         private void Task_PreviewDown(object sender, MouseButtonEventArgs e)
         {
+            IntPtr curFg = Native.GetForegroundWindow();
+            IntPtr startHwnd = _start != null ? new WindowInteropHelper(_start).Handle : IntPtr.Zero;
+            if (curFg != IntPtr.Zero && curFg != _hwnd && curFg != startHwnd && !WindowTracker.Ignored.Contains(curFg))
+            {
+                _fgBeforeClick = curFg;
+                _fgBeforeClickAt = DateTime.UtcNow;
+            }
             _downItem = ((FrameworkElement)sender).DataContext as TaskItem;
             _downPos = e.GetPosition(this);
             _dragging = false;
@@ -2004,6 +2060,19 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
                 var pin = new MenuItem { Header = Lang.Get("Task_Pin"), Icon = MenuGlyph("") };
                 pin.Click += (_, _) => Pin(master);
                 menu.Items.Add(pin);
+            }
+
+            string startTarget = master.LaunchTarget ?? WindowTracker.PinEntryFor(master);
+            if (!string.IsNullOrWhiteSpace(startTarget))
+            {
+                bool inStart = TaskbarHost.IsPinnedToStart(startTarget);
+                var startPin = new MenuItem
+                {
+                    Header = inStart ? Lang.Get("Start_UnpinStart") : Lang.Get("Start_PinStart"),
+                    Icon = MenuGlyph(inStart ? "" : "")
+                };
+                startPin.Click += (_, _) => TaskbarHost.ToggleStartPin(startTarget);
+                menu.Items.Add(startPin);
             }
 
             if (item.IsRunning)

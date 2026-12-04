@@ -61,6 +61,298 @@ namespace CustomTaskbar
             foreach (var b in _bars) b.LoadPluginsUi();
         }
 
+        public static bool IsPinnedToStart(string target) =>
+            !string.IsNullOrWhiteSpace(target) &&
+            Theme?.StartPinned != null &&
+            Theme.StartPinned.Any(p => string.Equals(p, target, StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>Единый ключ приложения (имя / Проводник / AppsFolder) для исключения дублей при закреплении.</summary>
+        internal static string StartPinKey(string target)
+        {
+            if (string.IsNullOrWhiteSpace(target)) return "";
+            if (target.StartsWith(@"shell:AppsFolder\", StringComparison.OrdinalIgnoreCase))
+            {
+                string id = target.Substring(17);
+                if (string.Equals(id, "Microsoft.Windows.Explorer", StringComparison.OrdinalIgnoreCase))
+                    return "name:explorer";
+                if (id.Contains("Photos", StringComparison.OrdinalIgnoreCase))
+                    return "name:photos";
+                if (ShellApps.IsReady)
+                {
+                    var key = ShellApps.All().FirstOrDefault(kv => string.Equals(kv.Value, id, StringComparison.OrdinalIgnoreCase)).Key;
+                    if (!string.IsNullOrWhiteSpace(key)) return NormalizePinName(key);
+                }
+                return "id:" + id.ToLowerInvariant();
+            }
+            string name = System.IO.Path.GetFileNameWithoutExtension(target);
+            if (string.IsNullOrWhiteSpace(name)) name = System.IO.Path.GetFileName(target);
+            return NormalizePinName(name);
+        }
+
+        private static string NormalizePinName(string name)
+        {
+            string n = (name ?? "").Trim().ToLowerInvariant();
+            if (n is "file explorer" or "проводник" or "windows explorer") return "name:explorer";
+            if (n is "фотографии" or "photos") return "name:photos";
+            return "name:" + n;
+        }
+
+        /// <summary>Находит уже закреплённый эквивалент в «Пуске» (по точному пути, имени или целевому .exe).</summary>
+        public static string FindStartPinMatch(string target, bool checkTargetExe = false)
+        {
+            if (Theme?.StartPinned == null || string.IsNullOrWhiteSpace(target)) return null;
+            var exact = Theme.StartPinned.FirstOrDefault(p => string.Equals(p, target, StringComparison.OrdinalIgnoreCase));
+            if (exact != null) return exact;
+
+            string key = StartPinKey(target);
+            if (!string.IsNullOrEmpty(key))
+            {
+                var byKey = Theme.StartPinned.FirstOrDefault(p => string.Equals(StartPinKey(p), key, StringComparison.OrdinalIgnoreCase));
+                if (byKey != null) return byKey;
+            }
+
+            if (checkTargetExe && target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) && System.IO.File.Exists(target))
+            {
+                string exe = PinnedImport.ResolveTarget(target);
+                if (!string.IsNullOrWhiteSpace(exe))
+                {
+                    foreach (var p in Theme.StartPinned)
+                    {
+                        if (p.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) && System.IO.File.Exists(p))
+                        {
+                            string pExe = PinnedImport.ResolveTarget(p);
+                            if (!string.IsNullOrWhiteSpace(pExe) && string.Equals(pExe, exe, StringComparison.OrdinalIgnoreCase))
+                                return p;
+                        }
+                    }
+                }
+            }
+            return null;
+        }
+
+        public static bool IsEquivalentPinnedToStart(string target, bool checkTargetExe = false) =>
+            FindStartPinMatch(target, checkTargetExe) != null;
+
+        public static int CountStartPinDuplicates()
+        {
+            if (Theme?.StartPinned == null) return 0;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int dups = 0;
+            foreach (var p in Theme.StartPinned)
+            {
+                string k = StartPinKey(p);
+                if (!string.IsNullOrEmpty(k) && !seen.Add(k)) dups++;
+            }
+            return dups;
+        }
+
+        /// <summary>Удаляет дубликаты из StartPinned, сохраняя первый ярлык каждого приложения.</summary>
+        public static int DeduplicateStartPins()
+        {
+            if (Theme?.StartPinned == null) return 0;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var clean = new List<string>(Theme.StartPinned.Count);
+            int removed = 0;
+            foreach (var p in Theme.StartPinned)
+            {
+                string k = StartPinKey(p);
+                if (!string.IsNullOrEmpty(k) && !seen.Add(k)) { removed++; continue; }
+                clean.Add(p);
+            }
+            if (removed > 0)
+            {
+                Theme.StartPinned = clean;
+                SyncActiveStartPreset();
+                Theme.Save();
+                RefreshStartPins();
+            }
+            return removed;
+        }
+
+        /// <summary>Создаёт стандартные наборы программ меню «Пуск» при первом использовании.</summary>
+        public static void EnsureStartPresets()
+        {
+            if (Theme == null) return;
+            Theme.StartPresets ??= new();
+            Theme.StartPinned ??= new();
+            if (Theme.StartPresets.Count == 0)
+            {
+                Theme.StartPresets.Add(new StartPinPreset { Name = "Основной", Pins = new List<string>(Theme.StartPinned) });
+                Theme.StartPresets.Add(new StartPinPreset { Name = "Работа", Pins = new List<string>() });
+                Theme.StartPresets.Add(new StartPinPreset { Name = "Игры", Pins = new List<string>() });
+                Theme.ActiveStartPreset = "Основной";
+                Theme.Save();
+            }
+            if (string.IsNullOrWhiteSpace(Theme.ActiveStartPreset) ||
+                !Theme.StartPresets.Any(p => string.Equals(p.Name, Theme.ActiveStartPreset, StringComparison.OrdinalIgnoreCase)))
+            {
+                Theme.ActiveStartPreset = Theme.StartPresets[0].Name;
+            }
+        }
+
+        private static void SyncActiveStartPreset()
+        {
+            if (Theme?.StartPresets == null || Theme.StartPresets.Count == 0) return;
+            var cur = Theme.StartPresets.FirstOrDefault(p => string.Equals(p.Name, Theme.ActiveStartPreset, StringComparison.OrdinalIgnoreCase));
+            if (cur != null) cur.Pins = new List<string>(Theme.StartPinned ?? new());
+        }
+
+        private static void ApplyStartPinsCount()
+        {
+            if (Theme == null) return;
+            int cols = Math.Clamp(Theme.StartColumns, 3, 10);
+            int neededRows = Math.Clamp(((Theme.StartPinned?.Count ?? 0) + cols - 1) / cols, 1, 6);
+            if (neededRows > Theme.StartRows) Theme.StartRows = neededRows;
+        }
+
+        public static bool SwitchStartPreset(string name)
+        {
+            if (Theme == null || string.IsNullOrWhiteSpace(name)) return false;
+            EnsureStartPresets();
+            SyncActiveStartPreset();
+            var next = Theme.StartPresets.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (next == null) return false;
+            Theme.ActiveStartPreset = next.Name;
+            Theme.StartPinned = new List<string>(next.Pins ?? new());
+            Theme.StartSyncWithWindows = false;
+            ApplyStartPinsCount();
+            Theme.Save();
+            RefreshStartPins();
+            return true;
+        }
+
+        public static void SaveCurrentToStartPreset(string name)
+        {
+            if (Theme == null || string.IsNullOrWhiteSpace(name)) return;
+            EnsureStartPresets();
+            string trimmed = name.Trim();
+            var existing = Theme.StartPresets.FirstOrDefault(p => string.Equals(p.Name, trimmed, StringComparison.OrdinalIgnoreCase));
+            if (existing == null)
+            {
+                existing = new StartPinPreset { Name = trimmed };
+                Theme.StartPresets.Add(existing);
+            }
+            existing.Pins = new List<string>(Theme.StartPinned ?? new());
+            Theme.ActiveStartPreset = existing.Name;
+            Theme.StartSyncWithWindows = false;
+            Theme.Save();
+            RefreshStartPins();
+        }
+
+        public static void CreateStartPreset(string name, bool copyCurrent)
+        {
+            if (Theme == null || string.IsNullOrWhiteSpace(name)) return;
+            EnsureStartPresets();
+            SyncActiveStartPreset();
+            string trimmed = name.Trim();
+            var existing = Theme.StartPresets.FirstOrDefault(p => string.Equals(p.Name, trimmed, StringComparison.OrdinalIgnoreCase));
+            if (existing == null)
+            {
+                existing = new StartPinPreset
+                {
+                    Name = trimmed,
+                    Pins = copyCurrent ? new List<string>(Theme.StartPinned ?? new()) : new List<string>()
+                };
+                Theme.StartPresets.Add(existing);
+            }
+            else if (copyCurrent)
+            {
+                existing.Pins = new List<string>(Theme.StartPinned ?? new());
+            }
+            Theme.ActiveStartPreset = existing.Name;
+            Theme.StartPinned = new List<string>(existing.Pins ?? new());
+            Theme.StartSyncWithWindows = false;
+            ApplyStartPinsCount();
+            Theme.Save();
+            RefreshStartPins();
+        }
+
+        public static bool DeleteStartPreset(string name)
+        {
+            if (Theme?.StartPresets == null || Theme.StartPresets.Count <= 1) return false;
+            int idx = Theme.StartPresets.FindIndex(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (idx < 0) return false;
+            bool wasActive = string.Equals(Theme.StartPresets[idx].Name, Theme.ActiveStartPreset, StringComparison.OrdinalIgnoreCase);
+            Theme.StartPresets.RemoveAt(idx);
+            if (wasActive)
+            {
+                var next = Theme.StartPresets[0];
+                Theme.ActiveStartPreset = next.Name;
+                Theme.StartPinned = new List<string>(next.Pins ?? new());
+                ApplyStartPinsCount();
+            }
+            Theme.Save();
+            RefreshStartPins();
+            return true;
+        }
+
+        public static void ClearActiveStartPresetPins()
+        {
+            if (Theme == null) return;
+            EnsureStartPresets();
+            Theme.StartPinned.Clear();
+            SyncActiveStartPreset();
+            Theme.StartSyncWithWindows = false;
+            Theme.Save();
+            RefreshStartPins();
+        }
+
+        /// <summary>Закрепляет/открепляет приложение в меню «Пуск», автоматически расширяя сетку и обновляя все мониторы.</summary>
+        public static bool ToggleStartPin(string target)
+        {
+            if (Theme == null || string.IsNullOrWhiteSpace(target)) return false;
+            int existing = Theme.StartPinned.FindIndex(p => string.Equals(p, target, StringComparison.OrdinalIgnoreCase));
+            bool nowPinned;
+            if (existing >= 0)
+            {
+                Theme.StartPinned.RemoveAt(existing);
+                nowPinned = false;
+            }
+            else
+            {
+                Theme.StartPinned.Add(target);
+                ApplyStartPinsCount();
+                nowPinned = true;
+            }
+            SyncActiveStartPreset();
+            Theme.StartSyncWithWindows = false;
+            Theme.Save();
+            RefreshStartPins();
+            return nowPinned;
+        }
+
+        public static void RefreshStartPins()
+        {
+            foreach (var b in _bars.ToList())
+                b.RefreshStartPins();
+        }
+
+        /// <summary>Копирует в нижнюю панель CustomTaskbar закреплённые ярлыки из оригинальной панели Windows (без дубликатов).</summary>
+        public static int ImportMissingTaskbarPins()
+        {
+            if (Theme == null) return 0;
+            int added = 0;
+            foreach (var p in PinnedImport.GetSystemPinned())
+            {
+                string pk = StartPinKey(p);
+                bool exists = Theme.Pinned.Contains(p, StringComparer.OrdinalIgnoreCase)
+                    || (!string.IsNullOrEmpty(pk) && Theme.Pinned.Any(x => string.Equals(StartPinKey(x), pk, StringComparison.OrdinalIgnoreCase)));
+                if (!exists)
+                {
+                    Theme.Pinned.Add(p);
+                    added++;
+                }
+                string name = System.IO.Path.GetFileNameWithoutExtension(p);
+                Theme.Unpinned.RemoveAll(u => string.Equals(u, name, StringComparison.OrdinalIgnoreCase));
+            }
+            if (added > 0)
+            {
+                Theme.Save();
+                RefreshAll(pinnedChanged: true);
+            }
+            return added;
+        }
+
         public static void ScheduleSync()
         {
             var d = Application.Current?.Dispatcher;

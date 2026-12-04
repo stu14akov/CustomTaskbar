@@ -571,18 +571,24 @@ namespace CustomTaskbar
                 return true;
             if (Native.GetWindow(fg, Native.GW_OWNER) == h)
                 return true;
+            // У ряда админ-приложений (Electron/Qt/и др.) фокус держит соседнее/внутреннее окно того же процесса.
+            Native.GetWindowThreadProcessId(h, out uint hPid);
+            Native.GetWindowThreadProcessId(fg, out uint fgPid);
+            if (hPid != 0 && hPid == fgPid && fgPid != (uint)Environment.ProcessId)
+                return true;
             return false;
         }
 
-        public static void ActivateWindow(IntPtr h) => ActivateWindow(h, IntPtr.Zero, IntPtr.Zero);
+        public static void ActivateWindow(IntPtr h) => ActivateWindow(h, IntPtr.Zero, IntPtr.Zero, false);
 
-        internal static Native.ActivateOutcome ActivateWindow(IntPtr h, IntPtr fgBeforeClick, IntPtr callerBarHwnd)
+        internal static Native.ActivateOutcome ActivateWindow(IntPtr h, IntPtr fgBeforeClick, IntPtr callerBarHwnd, bool fallbackWasActive = false)
         {
             if (!Native.IsWindow(h)) return Native.ActivateOutcome.Failed;
             if (Native.IsIconic(h) || !Native.IsWindowVisible(h) || Native.IsCloaked(h))
                 return Native.TryBringToFront(h);
 
-            if (IsWindowForegroundOrOwned(h, fgBeforeClick))
+            bool barHeldFocus = fgBeforeClick == callerBarHwnd || fgBeforeClick == IntPtr.Zero;
+            if (IsWindowForegroundOrOwned(h, fgBeforeClick) || (barHeldFocus && fallbackWasActive))
             {
                 Native.GetWindowThreadProcessId(h, out uint pid);
                 if (pid != 0 && !Native.IsSelfElevated() && Native.IsProcessElevated(pid))
@@ -592,13 +598,67 @@ namespace CustomTaskbar
                 if (!Native.IsIconic(h) && Native.IsWindowVisible(h))
                 {
                     Native.PostMessage(h, Native.WM_SYSCOMMAND, (IntPtr)Native.SC_MINIMIZE, IntPtr.Zero);
-                    Native.ShowWindowAsync(h, Native.SW_SHOWMINNOACTIVE);
+                    Native.ShowWindowAsync(h, Native.SW_MINIMIZE);
+                    // Подстраховка для упрямых админ-окон (Happ / игры), которые игнорируют обычный SW_MINIMIZE.
+                    System.Threading.Tasks.Task.Run(async () =>
+                    {
+                        await System.Threading.Tasks.Task.Delay(60).ConfigureAwait(false);
+                        if (Native.IsWindow(h) && !Native.IsIconic(h) && Native.IsWindowVisible(h))
+                            Native.ShowWindowAsync(h, Native.SW_FORCEMINIMIZE);
+                    });
                 }
                 if (Native.IsSelfForeground() || (callerBarHwnd != IntPtr.Zero && Native.GetForegroundWindow() == callerBarHwnd))
                     Native.FocusNextWindowAfterMinimize(h);
                 return Native.ActivateOutcome.Activated;
             }
             return Native.TryBringToFront(h);
+        }
+
+        /// <summary>
+        /// Фиксирует открытые до запуска окна и переносит первое новое главное окно программы на целевой монитор.
+        /// </summary>
+        public static Action CaptureWindowScreenMover(System.Windows.Forms.Screen targetScreen)
+        {
+            if (targetScreen == null) return () => { };
+            var before = new HashSet<IntPtr>();
+            Native.EnumWindows((w, _) =>
+            {
+                if (Native.IsWindowVisible(w)) before.Add(w);
+                return true;
+            }, IntPtr.Zero);
+
+            return () => System.Threading.Tasks.Task.Run(async () =>
+            {
+                try
+                {
+                    IntPtr found = IntPtr.Zero;
+                    for (int step = 0; step < 36 && found == IntPtr.Zero; step++)
+                    {
+                        await System.Threading.Tasks.Task.Delay(120).ConfigureAwait(false);
+                        Native.EnumWindows((w, _) =>
+                        {
+                            if (before.Contains(w) || Ignored.Contains(w)) return true;
+                            if (!Native.IsWindowVisible(w) || Native.IsIconic(w) || Native.IsCloaked(w)) return true;
+                            Native.GetWindowThreadProcessId(w, out uint wPid);
+                            if (wPid == (uint)Environment.ProcessId) return true;
+                            long ex = Native.GetWindowLongPtr(w, Native.GWL_EXSTYLE).ToInt64();
+                            if ((ex & (Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE)) != 0) return true;
+                            if (!Native.GetWindowRect(w, out var r) || (r.Right - r.Left) < 120 || (r.Bottom - r.Top) < 80) return true;
+                            long st = Native.GetWindowLongPtr(w, Native.GWL_STYLE).ToInt64();
+                            if (Native.GetWindowTextLength(w) == 0 && (st & (Native.WS_CAPTION | Native.WS_THICKFRAME)) == 0) return true;
+                            found = w;
+                            return false;
+                        }, IntPtr.Zero);
+                    }
+                    if (found == IntPtr.Zero) return;
+                    Native.MoveWindowToScreen(found, targetScreen);
+                    // Повторная проверка: часть приложений перепозиционируется в первом кадре после показа.
+                    await System.Threading.Tasks.Task.Delay(250).ConfigureAwait(false);
+                    if (Native.IsWindow(found) && Native.IsWindowVisible(found) && !Native.IsIconic(found))
+                        Native.MoveWindowToScreen(found, targetScreen);
+                }
+                catch { }
+            });
         }
 
         public static void CloseWindow(IntPtr h) => Native.PostMessage(h, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);

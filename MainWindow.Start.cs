@@ -48,7 +48,11 @@ namespace CustomTaskbar
             WinKeyHook.NumberShortcutsEnabled = _theme.WinNumberShortcuts && !_usingSystem;
         }
 
+        public System.Windows.Forms.Screen CurrentScreen => _screen;
+
         internal void HideStart() => _start?.HideMenu();
+
+        internal void RefreshStartPins() => _start?.RefreshPinnedFromHost();
 
         private void ToggleStart(bool search)
         {

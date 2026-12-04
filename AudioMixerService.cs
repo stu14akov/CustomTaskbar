@@ -123,6 +123,12 @@ namespace CustomTaskbar
             [PreserveSig] int GetProcessId(out uint pid);
         }
 
+        [ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioMeterInformation
+        {
+            [PreserveSig] int GetPeakValue(out float pfPeak);
+        }
+
         [ComImport, Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         private interface ISimpleAudioVolume
         {
@@ -360,6 +366,332 @@ namespace CustomTaskbar
             }
             catch { }
             finally { Release(sessEnum); Release(rawMgr); Release(dev); Release(en); }
+        }
+
+        internal sealed class ActiveAudioMediaInfo
+        {
+            public int Pid { get; init; }
+            public string ProcessName { get; init; }
+            public string ExecutablePath { get; init; }
+            public string DisplayName { get; init; }
+            public string SessionId { get; init; }
+            public float Peak { get; init; }
+            public bool IsAudible { get; init; }
+            public bool IsDedicatedPlayer { get; init; }
+            public bool RequiresDebounce { get; init; }
+        }
+
+        private static readonly HashSet<string> DeniedMediaProcesses = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "discord", "discordptb", "discordcanary", "teams", "ms-teams", "zoom", "skype", "teamspeak", "ts3client_win64",
+            "mumble", "ventrilo", "steam", "steamwebhelper", "wallpaper32", "wallpaper64", "webwallpaper32", "webwallpaper64",
+            "searchhost", "shellexperiencehost", "startmenuexperiencehost", "lockapp", "audiodg", "svchost", "explorer",
+            "system", "idle", "robloxplayerbeta", "robloxstudiobeta", "obs64", "obs32", "antigravity", "code", "devenv",
+            "rider64", "clion64", "idea64", "pycharm64", "webstorm64", "soundpad", "voicemoddesktop"
+        };
+
+        private static readonly HashSet<string> ExactMediaProcesses = new(StringComparer.OrdinalIgnoreCase)
+        {
+            // Браузеры
+            "browser", "chrome", "msedge", "edge", "firefox", "opera", "opera_gx", "brave", "vivaldi", "arc", "zen",
+            "waterfox", "librewolf", "floorp", "thorium", "palemoon", "seamonkey", "maxthon", "whale", "comet", "cent",
+            "iron", "tor", "duckduckgo", "iridium", "basilisk", "uran", "atom", "sputnik",
+            // Аудио/видео плееры и музыкальные приложения
+            "vlc", "mpv", "mpvnet", "kodi", "aimp", "winamp", "itunes", "spotify", "cider", "tidal", "deezer",
+            "qobuz", "zvuk", "roon", "plex", "plexamp", "stremio", "emby", "daum", "qmmp", "xmplay", "1by1",
+            "y.music", "yandexmusic", "applemusic", "musicbee", "foobar2000", "wmplayer", "kmplayer", "potplayer",
+            "potplayermini", "potplayermini64", "mpc-hc", "mpc-hc64", "mpc-be", "mpc-be64", "gom", "ivi", "okko",
+            "wink", "kion", "vk", "vkmusic", "ytmusic", "microsoft.media.player", "video.ui",
+            // Мессенджеры с встроенным плеером музыки/аудио
+            "telegram"
+        };
+
+        private static readonly string[] MediaNameSubstrings =
+        {
+            "yandex", "яндекс", "chromium", "msedge", "firefox", "waterfox", "librewolf", "floorp", "thorium",
+            "palemoon", "seamonkey", "maxthon", "duckduckgo", "opera", "vivaldi", "brave", "браузер",
+            "spotify", "music", "музык", "mediaplayer", "media.player", "wmplayer", "kmplayer", "potplayer",
+            "bsplayer", "smplayer", "mplayer", "zoomplayer", "realplayer", "lightalloy", "foobar", "aimp",
+            "winamp", "itunes", "applemusic", "mpc-hc", "mpc-be", "soundcloud", "youtube", "ytmusic",
+            "kinopoisk", "кинопоиск", "jellyfin", "audacious", "strawberry", "clementine", "dopamine",
+            "mediamonkey", "deadbeef", "jetaudio", "groove", "zune", "video.ui", "radioboss", "spotube",
+            "moosync", "nuclear", "feishin", "supersonic", "плеер", "аудио"
+        };
+
+        private static readonly string[] MediaPathHints =
+        {
+            "yandex.music", "yandexmusic", "yandex music", "яндекс музык", "яндексмузык",
+            "yandexbrowser", "microsoft.zunemusic", "microsoft.zunevideo",
+            "videolan\\vlc", "\\spotify\\", "\\aimp", "\\foobar", "\\potplayer", "\\mpc-hc", "\\mpc-be",
+            "\\apple music", "\\itunes", "\\musicbee", "\\telegram desktop"
+        };
+
+        private static readonly HashSet<string> DedicatedPlayerExact = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "vlc", "mpv", "mpvnet", "kodi", "aimp", "winamp", "itunes", "spotify", "cider", "tidal", "deezer",
+            "qobuz", "zvuk", "roon", "plex", "plexamp", "stremio", "emby", "daum", "qmmp", "xmplay", "1by1",
+            "y.music", "yandexmusic", "applemusic", "musicbee", "foobar2000", "wmplayer", "kmplayer", "potplayer",
+            "potplayermini", "potplayermini64", "mpc-hc", "mpc-hc64", "mpc-be", "mpc-be64", "gom",
+            "vkmusic", "ytmusic", "microsoft.media.player", "video.ui"
+        };
+
+        private static readonly string[] DedicatedPlayerSubstrings =
+        {
+            "spotify", "music", "музык", "mediaplayer", "media.player", "wmplayer", "kmplayer", "potplayer",
+            "bsplayer", "smplayer", "mplayer", "zoomplayer", "realplayer", "lightalloy", "foobar", "aimp",
+            "winamp", "itunes", "applemusic", "mpc-hc", "mpc-be", "soundcloud", "ytmusic",
+            "jellyfin", "audacious", "strawberry", "clementine", "dopamine", "mediamonkey",
+            "deadbeef", "jetaudio", "groove", "zune", "video.ui", "radioboss", "spotube",
+            "moosync", "nuclear", "feishin", "supersonic", "плеер"
+        };
+
+        public static bool IsDedicatedMediaPlayer(string name, string exePath = null, string sessionId = null)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return false;
+            string n = name.Trim().ToLowerInvariant();
+            if (n.EndsWith(".exe")) n = n[..^4];
+            if (string.IsNullOrWhiteSpace(n) || DeniedMediaProcesses.Contains(n)) return false;
+            if (DedicatedPlayerExact.Contains(n)) return true;
+            foreach (var s in DedicatedPlayerSubstrings)
+                if (n.Contains(s, StringComparison.OrdinalIgnoreCase)) return true;
+            string combined = (exePath ?? "") + "|" + (sessionId ?? "");
+            if (combined.Length > 1)
+            {
+                if (combined.Contains("yandexmusic", StringComparison.OrdinalIgnoreCase) ||
+                    combined.Contains("yandex.music", StringComparison.OrdinalIgnoreCase) ||
+                    combined.Contains("yandex music", StringComparison.OrdinalIgnoreCase) ||
+                    combined.Contains("яндекс музык", StringComparison.OrdinalIgnoreCase) ||
+                    combined.Contains("microsoft.zunemusic", StringComparison.OrdinalIgnoreCase) ||
+                    combined.Contains("\\spotify\\", StringComparison.OrdinalIgnoreCase) ||
+                    combined.Contains("videolan\\vlc", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        private static string ExtractExeNameFromSessionId(string sid)
+        {
+            if (string.IsNullOrWhiteSpace(sid)) return null;
+            int bar = sid.IndexOf('|');
+            if (bar < 0 || bar + 1 >= sid.Length) return null;
+            string part = sid[(bar + 1)..];
+            int pct = part.IndexOf("%b", StringComparison.OrdinalIgnoreCase);
+            if (pct > 0) part = part[..pct];
+            if (part.StartsWith("#", StringComparison.Ordinal)) return null;
+            try
+            {
+                string name = System.IO.Path.GetFileNameWithoutExtension(part);
+                return string.IsNullOrWhiteSpace(name) ? null : name;
+            }
+            catch { return null; }
+        }
+
+        private static List<IMMDevice> EnumerateActiveRenderDevices(IMMDeviceEnumerator en)
+        {
+            var devices = new List<IMMDevice>();
+            IMMDeviceCollection col = null;
+            try
+            {
+                if (en.EnumAudioEndpoints(0 /*eRender*/, 1 /*ACTIVE*/, out col) == 0 && col != null)
+                {
+                    col.GetCount(out uint count);
+                    for (uint i = 0; i < count; i++)
+                    {
+                        if (col.Item(i, out var dev) == 0 && dev != null)
+                            devices.Add(dev);
+                    }
+                }
+            }
+            catch { }
+            finally { Release(col); }
+
+            if (devices.Count == 0 && en.GetDefaultAudioEndpoint(0, 1, out var defDev) == 0 && defDev != null)
+                devices.Add(defDev);
+            return devices;
+        }
+
+        /// <summary>
+        /// Возвращает все процессы браузеров/плееров, которые прямо сейчас воспроизводят звук на любом активном аудиовыходе (включая без SMTC).
+        /// </summary>
+        public static List<ActiveAudioMediaInfo> GetActiveAudioMediaSessions()
+        {
+            var byName = new Dictionary<string, ActiveAudioMediaInfo>(StringComparer.OrdinalIgnoreCase);
+            IMMDeviceEnumerator en = null;
+            List<IMMDevice> devices = null;
+
+            try
+            {
+                en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+                devices = EnumerateActiveRenderDevices(en);
+                var iid = typeof(IAudioSessionManager2).GUID;
+
+                foreach (var dev in devices)
+                {
+                    object rawMgr = null;
+                    IAudioSessionEnumerator sessEnum = null;
+                    try
+                    {
+                        if (dev.Activate(ref iid, 23, IntPtr.Zero, out rawMgr) != 0 || rawMgr is not IAudioSessionManager2 mgr)
+                            continue;
+                        if (mgr.GetSessionEnumerator(out sessEnum) != 0 || sessEnum == null)
+                            continue;
+
+                        sessEnum.GetCount(out int count);
+                        for (int i = 0; i < count; i++)
+                        {
+                            IAudioSessionControl ctrl = null;
+                            try
+                            {
+                                if (sessEnum.GetSession(i, out ctrl) != 0 || ctrl is not IAudioSessionControl2 c2) continue;
+                                c2.GetState(out int state);
+                                if (state == 2 /*Expired*/) continue;
+
+                                bool muted = ctrl is ISimpleAudioVolume vol && vol.GetMute(out bool m) == 0 && m;
+                                float peak = 0f;
+                                // Как в Island: читаем пик у любой неистёкшей сессии без жёсткой привязки к state == 1
+                                if (!muted && ctrl is IAudioMeterInformation meter && meter.GetPeakValue(out float p) == 0)
+                                    peak = p;
+                                bool audible = !muted && peak > 0.0005f;
+
+                                c2.GetProcessId(out uint pid);
+                                c2.GetSessionIdentifier(out string sid);
+                                c2.GetDisplayName(out string disp);
+
+                                string exePath = pid != 0 ? Native.GetProcessPathByPid(pid) : null;
+                                string name = !string.IsNullOrEmpty(exePath)
+                                    ? System.IO.Path.GetFileNameWithoutExtension(exePath)
+                                    : null;
+                                if (string.IsNullOrWhiteSpace(name) && pid != 0)
+                                    try { name = Process.GetProcessById((int)pid).ProcessName; } catch { }
+                                if (string.IsNullOrWhiteSpace(name))
+                                    name = ExtractExeNameFromSessionId(sid);
+                                if (string.IsNullOrWhiteSpace(name)) continue;
+
+                                bool dedicated = IsDedicatedMediaPlayer(name, exePath, sid);
+                                if (!audible && !dedicated) continue;
+                                if (!dedicated && !IsMediaProcessName(name, exePath, sid)) continue;
+
+                                bool debounce = string.Equals(name, "telegram", StringComparison.OrdinalIgnoreCase);
+                                if (!byName.TryGetValue(name, out var existing) ||
+                                    (audible && !existing.IsAudible) ||
+                                    peak > existing.Peak)
+                                {
+                                    byName[name] = new ActiveAudioMediaInfo
+                                    {
+                                        Pid = (int)pid,
+                                        ProcessName = name,
+                                        ExecutablePath = exePath ?? "",
+                                        DisplayName = disp ?? "",
+                                        SessionId = sid ?? "",
+                                        Peak = peak,
+                                        IsAudible = audible,
+                                        IsDedicatedPlayer = dedicated,
+                                        RequiresDebounce = debounce
+                                    };
+                                }
+                            }
+                            finally { Release(ctrl); }
+                        }
+                    }
+                    finally { Release(sessEnum); Release(rawMgr); }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (devices != null) foreach (var d in devices) Release(d);
+                Release(en);
+            }
+
+            return new List<ActiveAudioMediaInfo>(byName.Values);
+        }
+
+        /// <summary>
+        /// Возвращает множество имён процессов, у которых прямо сейчас есть активная или неистекшая аудиосессия.
+        /// </summary>
+        public static HashSet<string> GetPresentAudioProcessNames()
+        {
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            IMMDeviceEnumerator en = null;
+            List<IMMDevice> devices = null;
+            try
+            {
+                en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+                devices = EnumerateActiveRenderDevices(en);
+                var iid = typeof(IAudioSessionManager2).GUID;
+                foreach (var dev in devices)
+                {
+                    object rawMgr = null;
+                    IAudioSessionEnumerator sessEnum = null;
+                    try
+                    {
+                        if (dev.Activate(ref iid, 23, IntPtr.Zero, out rawMgr) != 0 || rawMgr is not IAudioSessionManager2 mgr) continue;
+                        if (mgr.GetSessionEnumerator(out sessEnum) != 0 || sessEnum == null) continue;
+                        sessEnum.GetCount(out int count);
+                        for (int i = 0; i < count; i++)
+                        {
+                            IAudioSessionControl ctrl = null;
+                            try
+                            {
+                                if (sessEnum.GetSession(i, out ctrl) != 0 || ctrl is not IAudioSessionControl2 c2) continue;
+                                c2.GetState(out int state);
+                                if (state == 2 /*Expired*/) continue;
+                                c2.GetProcessId(out uint pid);
+                                c2.GetSessionIdentifier(out string sid);
+                                string exePath = pid != 0 ? Native.GetProcessPathByPid(pid) : null;
+                                string name = !string.IsNullOrEmpty(exePath)
+                                    ? System.IO.Path.GetFileNameWithoutExtension(exePath)
+                                    : ExtractExeNameFromSessionId(sid);
+                                if (!string.IsNullOrWhiteSpace(name)) names.Add(name);
+                            }
+                            finally { Release(ctrl); }
+                        }
+                    }
+                    finally { Release(sessEnum); Release(rawMgr); }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (devices != null) foreach (var d in devices) Release(d);
+                Release(en);
+            }
+            return names;
+        }
+
+        public static List<(int pid, string processName)> GetActiveAudioMediaProcesses()
+        {
+            var sessions = GetActiveAudioMediaSessions();
+            var list = new List<(int pid, string processName)>(sessions.Count);
+            foreach (var s in sessions)
+                if (s.IsAudible) list.Add((s.Pid, s.ProcessName));
+            return list;
+        }
+
+        public static bool IsMediaProcessName(string name, string exePath = null, string sessionId = null)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return false;
+            string n = name.Trim().ToLowerInvariant();
+            if (n.EndsWith(".exe")) n = n[..^4];
+            if (string.IsNullOrWhiteSpace(n)) return false;
+
+            if (DeniedMediaProcesses.Contains(n)) return false;
+            if (n.Contains("discord") || n.Contains("wallpaper") || n.Contains("roblox") || n.Contains("steam"))
+                return false;
+
+            if (ExactMediaProcesses.Contains(n)) return true;
+
+            foreach (var m in MediaNameSubstrings)
+                if (n.Contains(m, StringComparison.OrdinalIgnoreCase)) return true;
+
+            string combined = (exePath ?? "") + "|" + (sessionId ?? "");
+            if (combined.Length > 1)
+            {
+                foreach (var h in MediaPathHints)
+                    if (combined.Contains(h, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+
+            return false;
         }
     }
 }

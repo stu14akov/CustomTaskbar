@@ -483,6 +483,12 @@ namespace CustomTaskbar
         public static string GetProcessPath(IntPtr h)
         {
             GetWindowThreadProcessId(h, out uint pid);
+            return GetProcessPathByPid(pid);
+        }
+
+        public static string GetProcessPathByPid(uint pid)
+        {
+            if (pid == 0) return null;
             IntPtr p = OpenProcess(0x1000 /*QUERY_LIMITED_INFORMATION*/, false, pid);
             if (p == IntPtr.Zero) return null;
             try
@@ -492,6 +498,43 @@ namespace CustomTaskbar
                 return QueryFullProcessImageName(p, 0, sb, ref size) ? sb.ToString() : null;
             }
             finally { CloseHandle(p); }
+        }
+
+        /// <summary>
+        /// Возвращает реальный PID окна (для UWP-окон внутри ApplicationFrameHost находит PID дочернего CoreWindow).
+        /// </summary>
+        public static uint GetRealWindowProcessId(IntPtr hwnd, out string processPath)
+        {
+            GetWindowThreadProcessId(hwnd, out uint pid);
+            processPath = GetProcessPathByPid(pid);
+            if (!string.IsNullOrEmpty(processPath) &&
+                string.Equals(System.IO.Path.GetFileNameWithoutExtension(processPath), "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase))
+            {
+                uint realPid = 0;
+                string realPath = null;
+                EnumChildWindows(hwnd, (child, _) =>
+                {
+                    GetWindowThreadProcessId(child, out uint cpid);
+                    if (cpid != 0 && cpid != pid)
+                    {
+                        string cp = GetProcessPathByPid(cpid);
+                        if (!string.IsNullOrEmpty(cp) &&
+                            !string.Equals(System.IO.Path.GetFileNameWithoutExtension(cp), "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase))
+                        {
+                            realPid = cpid;
+                            realPath = cp;
+                            return false;
+                        }
+                    }
+                    return true;
+                }, IntPtr.Zero);
+                if (realPid != 0)
+                {
+                    processPath = realPath;
+                    return realPid;
+                }
+            }
+            return pid;
         }
 
         [ComImport, Guid("6D5140C1-7436-11CE-8034-00AA006009FA"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -514,8 +557,105 @@ namespace CustomTaskbar
             [PreserveSig] int GetItemObject(uint uItem, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out object ppv);
         }
 
-        /// <summary>Запускает приложение с обычными правами через рабочий стол explorer.exe (чтобы при запуске панели от админа браузеры/игры/Telegram не наследовали права админа).</summary>
-        public static bool LaunchUnelevated(string file, string args = "", string workingDir = "")
+        [DllImport("user32.dll")] public static extern IntPtr GetShellWindow();
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool DuplicateTokenEx(
+            IntPtr hExistingToken, uint dwDesiredAccess, IntPtr lpTokenAttributes,
+            int ImpersonationLevel, int TokenType, out IntPtr phNewToken);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct STARTUPINFOW
+        {
+            public int cb; public string lpReserved, lpDesktop, lpTitle;
+            public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+            public short wShowWindow, cbReserved2; public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PROCESS_INFO { public IntPtr hProcess, hThread; public int dwProcessId, dwThreadId; }
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool CreateProcessWithTokenW(
+            IntPtr hToken, uint dwLogonFlags, string lpApplicationName, string lpCommandLine,
+            uint dwCreationFlags, IntPtr lpEnvironment, string lpCurrentDirectory,
+            ref STARTUPINFOW lpStartupInfo, out PROCESS_INFO lpProcessInformation);
+
+        /// <summary>
+        /// Запускает процесс с обычным пользовательским токеном (Medium Integrity) от explorer.exe
+        /// через DuplicateTokenEx + CreateProcessWithTokenW (надёжно работает на Windows 10/11 без COM).
+        /// </summary>
+        private static bool LaunchUnelevatedViaShellToken(string file, string args, string workingDir, int showCmd)
+        {
+            IntPtr hShellProc = IntPtr.Zero, hShellTok = IntPtr.Zero, hPrimaryTok = IntPtr.Zero;
+            try
+            {
+                IntPtr shellWnd = GetShellWindow();
+                if (shellWnd == IntPtr.Zero) return false;
+                GetWindowThreadProcessId(shellWnd, out uint shellPid);
+                if (shellPid == 0) return false;
+
+                hShellProc = OpenProcess(0x0400 /*PROCESS_QUERY_INFORMATION*/, false, shellPid);
+                if (hShellProc == IntPtr.Zero) return false;
+                if (!OpenProcessToken(hShellProc, 0x0002 /*TOKEN_DUPLICATE*/ | 0x0008 /*TOKEN_QUERY*/, out hShellTok)) return false;
+
+                // TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID
+                const uint TOKEN_LAUNCH_RIGHTS = 0x0001 | 0x0002 | 0x0008 | 0x0080 | 0x0100;
+                if (!DuplicateTokenEx(hShellTok, TOKEN_LAUNCH_RIGHTS, IntPtr.Zero, 2 /*SecurityImpersonation*/, 1 /*TokenPrimary*/, out hPrimaryTok))
+                    return false;
+
+                string cmd = string.IsNullOrWhiteSpace(args) ? $"\"{file}\"" : $"\"{file}\" {args}";
+                var si = new STARTUPINFOW
+                {
+                    cb = Marshal.SizeOf<STARTUPINFOW>(),
+                    lpDesktop = @"winsta0\default", // интерактивный рабочий стол: мост должен уметь нажимать медиа-клавиши
+                    dwFlags = 0x1 /*STARTF_USESHOWWINDOW*/,
+                    wShowWindow = (short)showCmd
+                };
+                uint flags = showCmd == 0 ? 0x08000000u /*CREATE_NO_WINDOW*/ : 0u;
+                string dir = string.IsNullOrWhiteSpace(workingDir) ? null : workingDir;
+                if (!CreateProcessWithTokenW(hPrimaryTok, 0, file, cmd, flags, IntPtr.Zero, dir, ref si, out var pi))
+                    return false;
+
+                CloseHandle(pi.hProcess);
+                CloseHandle(pi.hThread);
+                return true;
+            }
+            catch { return false; }
+            finally
+            {
+                if (hPrimaryTok != IntPtr.Zero) CloseHandle(hPrimaryTok);
+                if (hShellTok != IntPtr.Zero) CloseHandle(hShellTok);
+                if (hShellProc != IntPtr.Zero) CloseHandle(hShellProc);
+            }
+        }
+
+        /// <summary>Запускает приложение с обычными правами через токен explorer.exe (чтобы при запуске панели от админа браузеры/игры/Telegram и SMTC-мост работали в обычном токене).</summary>
+        public static bool LaunchUnelevated(string file, string args = "", string workingDir = "", int showCmd = 1)
+        {
+            // Для .exe сначала используем прямой Win32-запуск через токен explorer.exe (быстрее и надёжнее COM ShellWindows).
+            if (_selfElevated && !string.IsNullOrWhiteSpace(file) &&
+                file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+                System.IO.File.Exists(file) &&
+                LaunchUnelevatedViaShellToken(file, args, workingDir, showCmd))
+            {
+                return true;
+            }
+
+            if (System.Threading.Thread.CurrentThread.GetApartmentState() != System.Threading.ApartmentState.STA)
+            {
+                bool ok = false;
+                var t = new System.Threading.Thread(() => ok = LaunchUnelevatedCore(file, args, workingDir, showCmd))
+                {
+                    IsBackground = true
+                };
+                t.SetApartmentState(System.Threading.ApartmentState.STA);
+                t.Start();
+                t.Join(3000);
+                return ok;
+            }
+            return LaunchUnelevatedCore(file, args, workingDir, showCmd);
+        }
+
+        private static bool LaunchUnelevatedCore(string file, string args, string workingDir, int showCmd)
         {
             try
             {
@@ -523,7 +663,9 @@ namespace CustomTaskbar
                 if (swType == null) return false;
                 dynamic sw = Activator.CreateInstance(swType);
                 int hwnd;
-                object disp = sw.FindWindowSW(0, Type.Missing, 8 /*SWC_DESKTOP*/, out hwnd, 1 /*SWFO_NEEDDISPATCH*/);
+                object disp = sw.FindWindowSW(Type.Missing, Type.Missing, 8 /*SWC_DESKTOP*/, out hwnd, 1 /*SWFO_NEEDDISPATCH*/);
+                if (disp == null)
+                    disp = sw.FindWindowSW(0, Type.Missing, 8 /*SWC_DESKTOP*/, out hwnd, 1 /*SWFO_NEEDDISPATCH*/);
                 if (disp is not IServiceProvider sp) return false;
                 Guid topBrowser = new("4C96BE40-915C-11CF-99D3-00AA004AE837");
                 Guid iShellBrowser = new("000214E2-0000-0000-C000-000000000046");
@@ -536,10 +678,73 @@ namespace CustomTaskbar
                 dynamic folderView = folderDisp;
                 dynamic shellDisp = folderView.Application;
                 if (shellDisp == null) return false;
-                shellDisp.ShellExecute(file, args ?? "", workingDir ?? "", "", 1 /*SW_SHOWNORMAL*/);
+                shellDisp.ShellExecute(file, args ?? "", workingDir ?? "", "", showCmd);
                 return true;
             }
             catch { return false; }
+        }
+
+        /// <summary>Отправляет системную медиа-клавишу (0xB3 PlayPause, 0xB0 Next, 0xB1 Prev) так же, как в Island (EXTENDEDKEY без дублирования).</summary>
+        public static void SendMediaKey(byte vk)
+        {
+            keybd_event(vk, 0, 1 /*KEYEVENTF_EXTENDEDKEY*/, UIntPtr.Zero);
+            keybd_event(vk, 0, 3 /*KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP*/, UIntPtr.Zero);
+        }
+
+        /// <summary>Отправляет WM_APPCOMMAND напрямую в окна указанного процесса (не затрагивая другие SMTC-плееры вроде Яндекс Музыки).</summary>
+        public static bool PostMediaAppCommand(string processName, int appCommand)
+        {
+            if (string.IsNullOrWhiteSpace(processName)) return false;
+            const uint WM_APPCOMMAND = 0x0319;
+            IntPtr lParam = (IntPtr)(appCommand << 16);
+            string target = processName.Replace(".exe", "", StringComparison.OrdinalIgnoreCase);
+
+            bool sent = false;
+            for (int pass = 0; pass < 2 && !sent; pass++)
+            {
+                bool requireVisible = pass == 0;
+                EnumWindows((w, _) =>
+                {
+                    if (requireVisible && !IsWindowVisible(w)) return true;
+                    GetRealWindowProcessId(w, out string path);
+                    if (string.IsNullOrEmpty(path)) return true;
+                    string proc = System.IO.Path.GetFileNameWithoutExtension(path);
+                    if (!string.Equals(proc, target, StringComparison.OrdinalIgnoreCase)) return true;
+
+                    PostMessage(w, WM_APPCOMMAND, w, lParam);
+                    sent = true;
+                    EnumChildWindows(w, (child, _) =>
+                    {
+                        PostMessage(child, WM_APPCOMMAND, child, lParam);
+                        return true;
+                    }, IntPtr.Zero);
+                    return true;
+                }, IntPtr.Zero);
+            }
+            return sent;
+        }
+
+        /// <summary>Переносит окно на указанный монитор с сохранением размера или состояния Maximized.</summary>
+        public static void MoveWindowToScreen(IntPtr h, System.Windows.Forms.Screen targetScreen)
+        {
+            if (h == IntPtr.Zero || targetScreen == null || !IsWindow(h)) return;
+            var cur = System.Windows.Forms.Screen.FromHandle(h);
+            if (string.Equals(cur.DeviceName, targetScreen.DeviceName, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            bool maximized = IsZoomed(h);
+            if (maximized) ShowWindow(h, SW_RESTORE);
+
+            if (!GetWindowRect(h, out var r)) return;
+            var wa = targetScreen.WorkingArea;
+            int w = Math.Min(Math.Max(200, r.Right - r.Left), Math.Max(200, wa.Width));
+            int hitH = Math.Min(Math.Max(150, r.Bottom - r.Top), Math.Max(150, wa.Height));
+            int x = wa.Left + Math.Max(0, (wa.Width - w) / 2);
+            int y = wa.Top + Math.Max(0, (wa.Height - hitH) / 2);
+
+            const uint SWP_NOZORDER = 0x0004;
+            SetWindowPos(h, IntPtr.Zero, x, y, w, hitH, SWP_NOZORDER | SWP_NOACTIVATE);
+            if (maximized) ShowWindow(h, 3 /*SW_MAXIMIZE*/);
         }
 
         /// <summary>Единый запуск ярлыков, UWP (shell:AppsFolder) и URI без лишнего наследования прав администратора.</summary>
@@ -569,6 +774,43 @@ namespace CustomTaskbar
                     UseShellExecute = true,
                     Verb = asAdmin ? "runas" : ""
                 });
+        }
+
+        [DllImport("shell32.dll")]
+        private static extern void DragAcceptFiles(IntPtr hWnd, bool fAccept);
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint DragQueryFile(IntPtr hDrop, uint iFile, System.Text.StringBuilder lpszFile, uint cch);
+
+        [DllImport("shell32.dll")]
+        private static extern void DragFinish(IntPtr hDrop);
+
+        public static void EnableAdminDrop(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            ChangeWindowMessageFilterEx(hwnd, 0x0233 /*WM_DROPFILES*/, 1, IntPtr.Zero);
+            ChangeWindowMessageFilterEx(hwnd, 0x0049 /*WM_COPYGLOBALDATA*/, 1, IntPtr.Zero);
+            ChangeWindowMessageFilterEx(hwnd, 0x004A /*WM_COPYDATA*/, 1, IntPtr.Zero);
+            DragAcceptFiles(hwnd, true);
+        }
+
+        public static string[] ReadDroppedPaths(IntPtr hDrop)
+        {
+            try
+            {
+                uint count = DragQueryFile(hDrop, 0xFFFFFFFFu, null, 0);
+                var list = new System.Collections.Generic.List<string>((int)count);
+                var sb = new System.Text.StringBuilder(1024);
+                for (uint i = 0; i < count; i++)
+                {
+                    sb.Clear();
+                    if (DragQueryFile(hDrop, i, sb, (uint)sb.Capacity) > 0)
+                        list.Add(sb.ToString());
+                }
+                return list.ToArray();
+            }
+            catch { return Array.Empty<string>(); }
+            finally { DragFinish(hDrop); }
         }
     }
 }

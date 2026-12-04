@@ -51,6 +51,12 @@ namespace CustomTaskbar
                 Environment.Exit(0);
                 return;
             }
+            if (e.Args.Length > 2 && e.Args[0] == "--media-bridge" && int.TryParse(e.Args[1], out int parentPid))
+            {
+                MediaBridgeHost.RunServer(parentPid, e.Args[2]);
+                Environment.Exit(0);
+                return;
+            }
             bool hasWaitPid = false, hasNoUac = false;
             int waitPid = 0;
             for (int i = 0; i < e.Args.Length; i++)
