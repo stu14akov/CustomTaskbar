@@ -39,7 +39,9 @@ namespace CustomTaskbar
         private static bool _shownElevatedHint;
         private static Window _elevatedToast;
         internal bool IsPrimary { get; private set; }
+        internal IntPtr Hwnd => _hwnd;
         internal bool IsFullscreenHidden => _fullscreenHidden;
+        private DispatcherTimer _holdTimer;
         internal bool QuietClose { get; set; }
         private CalendarWeatherWindow _calendarPopup;
         private QuickTogglesWindow _quickPopup;
@@ -1135,12 +1137,25 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
             && Native.GetWindowRect(_hwnd, out var r)
             && x >= r.Left && x <= r.Right && y >= r.Top && y <= r.Bottom;
 
-        internal void HoldBarForClick()
+        internal void HoldBarForClick(int ms = 1200)
         {
-            _holdFullscreenBarUntil = DateTime.UtcNow.AddMilliseconds(700);
-            var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(750) };
-            t.Tick += (_, _) => { t.Stop(); if (!_closed && DateTime.UtcNow >= _holdFullscreenBarUntil) UpdateFullscreen(); };
-            t.Start();
+            var until = DateTime.UtcNow.AddMilliseconds(ms);
+            if (until > _holdFullscreenBarUntil) _holdFullscreenBarUntil = until;
+            if (_holdTimer == null)
+            {
+                _holdTimer = new DispatcherTimer();
+                _holdTimer.Tick += (_, _) =>
+                {
+                    if (_closed) { _holdTimer.Stop(); return; }
+                    var rem = _holdFullscreenBarUntil - DateTime.UtcNow;
+                    if (rem.TotalMilliseconds > 15) { _holdTimer.Interval = rem; return; }
+                    _holdTimer.Stop();
+                    UpdateFullscreen();
+                };
+            }
+            _holdTimer.Stop();
+            _holdTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(50, (_holdFullscreenBarUntil - DateTime.UtcNow).TotalMilliseconds + 20));
+            _holdTimer.Start();
         }
 
         internal void OnStartClosedNow()
@@ -1205,6 +1220,8 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
 
             if (msg == WM_MOUSEACTIVATE)
             {
+                if (_start?.IsVisible == true || !_fullscreenHidden)
+                    HoldBarForClick(1500);
                 // Активируем панель только при клике по иконкам приложений (чтобы не ломать фокус треевым меню вроде «Извлечь USB»).
                 bool onTaskList = Native.GetCursorPos(out var pt) && IsScreenPointInElement(TaskList, pt.X, pt.Y);
                 if (!onTaskList)
@@ -1596,7 +1613,10 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
             {
                 string name = _preview.Item?.Title ?? _preview.Item?.AppName ?? "";
                 HidePreview();
+                _holdFullscreenBarUntil = DateTime.UtcNow.AddMilliseconds(450);
+                HoldBarForClick(450);
                 ActivateTargetWindow(h, name, IntPtr.Zero);
+                UpdateFullscreen();
             };
             _preview.WindowCloseClicked += h =>
             {
@@ -1722,7 +1742,6 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
         private void ActivateTaskItem(TaskItem item, FrameworkElement anchor)
         {
             var mods = Keyboard.Modifiers;
-            _holdFullscreenBarUntil = DateTime.MinValue;
             IntPtr effectiveFg = (Native.GetForegroundWindow() == _hwnd && (DateTime.UtcNow - _fgBeforeClickAt).TotalMilliseconds < 2000 && _fgBeforeClick != IntPtr.Zero)
                 ? _fgBeforeClick
                 : Native.GetForegroundWindow();
@@ -1731,6 +1750,7 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
             if (mods.HasFlag(ModifierKeys.Shift))
             {
                 HidePreview();
+                HoldBarForClick(2200);
                 WindowTracker.Launch(item.Master, asAdmin: mods.HasFlag(ModifierKeys.Control));
                 UpdateFullscreen();
                 return;
@@ -1740,11 +1760,14 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
                 HidePreview();
                 if (item.Master.IsRunning)
                 {
+                    _holdFullscreenBarUntil = DateTime.UtcNow.AddMilliseconds(450);
+                    HoldBarForClick(450);
                     ActivateTargetWindow(item.Master.Hwnd, item.Master.AppName, effectiveFg);
                     _tracker.Refresh();
                 }
                 else
                 {
+                    HoldBarForClick(2200);
                     WindowTracker.Launch(item.Master);
                 }
                 UpdateFullscreen();
@@ -1753,6 +1776,8 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
             if (item.Windows.Count == 1 || !_theme.Previews)
             {
                 HidePreview();
+                _holdFullscreenBarUntil = DateTime.UtcNow.AddMilliseconds(450);
+                HoldBarForClick(450);
                 // Several windows without previews: cycle through them.
                 int i = item.Windows.IndexOf(effectiveFg);
                 IntPtr target = i >= 0 && item.Windows.Count > 1 ? item.Windows[(i + 1) % item.Windows.Count] : item.Hwnd;

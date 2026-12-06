@@ -48,7 +48,7 @@ namespace CustomTaskbar
         private static readonly System.Collections.Concurrent.ConcurrentQueue<(Image img, string parsing, int px, Dispatcher disp)> _iconQueue = new();
         private static int _iconWorkerRunning;
         private NewYearEffect _newYear;
-        private bool _suppressDeactivate;
+        private bool _suppressDeactivate, _activatingOwnBar, _launching;
         public DateTime HiddenAt { get; private set; }
 
         public StartMenu(MainWindow owner)
@@ -68,7 +68,19 @@ namespace CustomTaskbar
                 ApplyBackdrop();
             };
             new WindowInteropHelper(this).EnsureHandle();
-            Deactivated += (_, _) => { if (!_suppressDeactivate) HideMenu(restorePrevious: false); };
+            Deactivated += (_, _) =>
+            {
+                if (_suppressDeactivate) return;
+                bool toBar = _activatingOwnBar;
+                _activatingOwnBar = false;
+                if (!toBar)
+                {
+                    IntPtr fg = GetForegroundWindow();
+                    toBar = fg != IntPtr.Zero && TaskbarHost.Bars.Any(b => b.Hwnd == fg);
+                    if (toBar) TaskbarHost.HoldAllBarsForClick(1500);
+                }
+                HideMenu(restorePrevious: false, clearPrevious: toBar);
+            };
             Closed += (_, _) => _outsideWatcher?.Stop();
             PreviewKeyDown += (_, e) =>
             {
@@ -224,6 +236,8 @@ namespace CustomTaskbar
 
         internal void ShowMenu(Native.RECT bar, bool barCentered, bool searchMode)
         {
+            _launching = false;
+            _activatingOwnBar = false;
             IntPtr curFg = GetForegroundWindow();
             if (curFg != IntPtr.Zero && curFg != _hwnd)
             {
@@ -361,6 +375,7 @@ namespace CustomTaskbar
                 // Если при закрытии «Пуск» фокус остался нигде/на скрытом меню — аккуратно возвращаем его предыдущему окну.
                 Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
                 {
+                    if (_launching) return;
                     IntPtr fg = GetForegroundWindow();
                     if (fg == IntPtr.Zero || fg == _hwnd)
                     {
@@ -466,6 +481,9 @@ namespace CustomTaskbar
 
         public void Launch(string target, bool admin = false)
         {
+            _launching = true;
+            _prevFg = IntPtr.Zero;
+            TaskbarHost.HoldAllBarsForClick(2200);
             try
             {
                 var moveNewWindow = WindowTracker.CaptureWindowScreenMover(_owner?.CurrentScreen);
@@ -689,7 +707,16 @@ namespace CustomTaskbar
         private IntPtr StartWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
             const int WM_DROPFILES = 0x0233;
-            if (msg == WM_DROPFILES && wParam != IntPtr.Zero)
+            const int WM_ACTIVATE = 0x0006;
+            if (msg == WM_ACTIVATE && (wParam.ToInt32() & 0xFFFF) == 0)
+            {
+                if (lParam != IntPtr.Zero && TaskbarHost.Bars.Any(b => b.Hwnd == lParam))
+                {
+                    _activatingOwnBar = true;
+                    TaskbarHost.HoldAllBarsForClick(1500);
+                }
+            }
+            else if (msg == WM_DROPFILES && wParam != IntPtr.Zero)
             {
                 string[] files = Native.ReadDroppedPaths(wParam);
                 if (files.Length > 0) Dispatcher.BeginInvoke(() => AddDroppedPaths(files));

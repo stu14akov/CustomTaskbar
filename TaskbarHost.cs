@@ -327,6 +327,12 @@ namespace CustomTaskbar
                 b.RefreshStartPins();
         }
 
+        public static void HoldAllBarsForClick(int ms = 1500)
+        {
+            foreach (var b in _bars.ToList())
+                b.HoldBarForClick(ms);
+        }
+
         /// <summary>Копирует в нижнюю панель CustomTaskbar закреплённые ярлыки из оригинальной панели Windows (без дубликатов).</summary>
         public static int ImportMissingTaskbarPins()
         {

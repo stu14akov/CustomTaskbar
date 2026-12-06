@@ -15,10 +15,12 @@ namespace CustomTaskbar
             // A click anywhere on the bar (except the Start button itself) closes Start, like Windows.
             PreviewMouseDown += (_, e) =>
             {
-                if (_start?.IsVisible == true && !StartButton.IsMouseOver && !SearchButton.IsMouseOver && !CornerHit.IsMouseOver)
+                if (!StartButton.IsMouseOver && !SearchButton.IsMouseOver && !CornerHit.IsMouseOver)
                 {
-                    HoldBarForClick();
-                    _start.HideMenu(restorePrevious: false, clearPrevious: true);
+                    if (!_fullscreenHidden || _start?.IsVisible == true)
+                        HoldBarForClick(1500);
+                    if (_start?.IsVisible == true)
+                        _start.HideMenu(restorePrevious: false, clearPrevious: true);
                 }
             };
 
