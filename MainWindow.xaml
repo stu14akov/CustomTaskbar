@@ -15,6 +15,11 @@
         <CornerRadius x:Key="ButtonCorner">4</CornerRadius>
         <CornerRadius x:Key="TrayCorner">4</CornerRadius>
         <Thickness x:Key="ButtonInset">0,4,0,4</Thickness>
+        <Thickness x:Key="ButtonPadding">8,0</Thickness>
+        <Orientation x:Key="BarOrientation">Horizontal</Orientation>
+        <sys:Double x:Key="BtnMinW" xmlns:sys="clr-namespace:System;assembly=mscorlib">44</sys:Double>
+        <sys:Double x:Key="BtnMinH" xmlns:sys="clr-namespace:System;assembly=mscorlib">0</sys:Double>
+        <sys:Double x:Key="TrayIconH" xmlns:sys="clr-namespace:System;assembly=mscorlib">40</sys:Double>
         <sys:Boolean x:Key="RunningTips" xmlns:sys="clr-namespace:System;assembly=mscorlib">False</sys:Boolean>
 
         <!-- Windows 11 logo -->
@@ -30,7 +35,7 @@
             <!-- No outer margin: the button is clickable over the full bar height (screen edge included),
                  only the highlight is inset like Windows' 40px squares. -->
             <Setter Property="Margin" Value="0"/>
-            <Setter Property="Padding" Value="8,0"/>
+            <Setter Property="Padding" Value="{DynamicResource ButtonPadding}"/>
             <Setter Property="Focusable" Value="False"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Template">
@@ -102,7 +107,7 @@
 
         <!-- "microphone in use": Windows draws it orange -->
         <DataTemplate x:Key="MicIconTemplate">
-            <Border Width="28" Height="40" CornerRadius="{DynamicResource TrayCorner}" Background="#01000000" ToolTip="{Binding Title}"
+            <Border Width="28" Height="{DynamicResource TrayIconH}" CornerRadius="{DynamicResource TrayCorner}" Background="#01000000" ToolTip="{Binding Title}"
                     PreviewMouseDown="Tray_MouseDown" PreviewMouseUp="Tray_MouseUp"
                     MouseEnter="Tray_MouseEnter" MouseLeave="Tray_MouseLeave" MouseMove="Tray_MouseMove">
                 <TextBlock Text="&#xE720;" FontFamily="{StaticResource IconFont}" FontSize="16" Foreground="#FFF4A28C"
@@ -119,7 +124,7 @@
 
         <!-- one tray icon; mouse input is forwarded to the owning app -->
         <DataTemplate x:Key="TrayIconTemplate">
-            <Border Width="28" Height="40" CornerRadius="{DynamicResource TrayCorner}" Background="Transparent" ToolTip="{Binding Title}"
+            <Border Width="28" Height="{DynamicResource TrayIconH}" CornerRadius="{DynamicResource TrayCorner}" Background="Transparent" ToolTip="{Binding Title}"
                     PreviewMouseDown="Tray_MouseDown" PreviewMouseUp="Tray_MouseUp"
                     MouseEnter="Tray_MouseEnter" MouseLeave="Tray_MouseLeave" MouseMove="Tray_MouseMove">
                 <Image Source="{Binding Icon}" Width="16" Height="16" RenderOptions.BitmapScalingMode="HighQuality"/>
@@ -135,6 +140,9 @@
                 </MenuItem>
                 <MenuItem x:Name="MenuSettings" Header="Параметры панели задач" Click="Settings_Click">
                     <MenuItem.Icon><TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE713;" FontSize="16"/></MenuItem.Icon>
+                </MenuItem>
+                <MenuItem x:Name="MenuNewFolderPill" Header="Создать папку-пилюлю..." Click="NewFolderPill_Click">
+                    <MenuItem.Icon><TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE8B7;" FontSize="16"/></MenuItem.Icon>
                 </MenuItem>
                 <Separator/>
                 <MenuItem x:Name="MenuWinBar" Header="Панель Windows" InputGestureText="Ctrl+Alt+B" Click="Toggle_Click">
@@ -155,11 +163,17 @@
 
         <Grid x:Name="ContentGrid">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition x:Name="Col0" Width="*"/>
+                <ColumnDefinition x:Name="Col1" Width="Auto"/>
+                <ColumnDefinition x:Name="Col2" Width="*"/>
+                <ColumnDefinition x:Name="Col3" Width="Auto"/>
             </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition x:Name="Row0" Height="*"/>
+                <RowDefinition x:Name="Row1" Height="0"/>
+                <RowDefinition x:Name="Row2" Height="0"/>
+                <RowDefinition x:Name="Row3" Height="0"/>
+            </Grid.RowDefinitions>
 
             <Border x:Name="CornerHit" Grid.Column="0" Width="6" HorizontalAlignment="Left" Background="#01000000"
                     MouseLeftButtonUp="Corner_Click" Panel.ZIndex="2"/>
@@ -167,7 +181,7 @@
             <StackPanel x:Name="ZoneLeftPanel" Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left" Margin="6,0,0,0">
                 <StackPanel x:Name="MainGroup" Orientation="Horizontal">
                     <Button x:Name="WidgetsButton" Style="{StaticResource BarButton}" Click="Widgets_Click"
-                            MinWidth="{DynamicResource ButtonWidth}" ToolTip="Мини-приложения">
+                            MinWidth="{DynamicResource BtnMinW}" MinHeight="{DynamicResource BtnMinH}" ToolTip="Мини-приложения">
                         <Canvas Width="20" Height="20">
                             <Rectangle Canvas.Left="0" Canvas.Top="0" Width="9" Height="12" RadiusX="2" RadiusY="2" Fill="#FF4CC2FF"/>
                             <Rectangle Canvas.Left="11" Canvas.Top="0" Width="9" Height="7" RadiusX="2" RadiusY="2" Fill="#FFE8E8E8"/>
@@ -175,13 +189,25 @@
                             <Rectangle Canvas.Left="11" Canvas.Top="9" Width="9" Height="11" RadiusX="2" RadiusY="2" Fill="#FF2C8DE0"/>
                         </Canvas>
                     </Button>
-                    <Button x:Name="StartButton" Style="{StaticResource BarButton}" Click="Start_Click"
-                            MinWidth="{DynamicResource ButtonWidth}" ToolTip="Пуск">
-                        <Path Fill="{StaticResource LogoBrush}" Width="24" Height="24" Stretch="Uniform"
-                              Data="M0,0 H11.4 V11.4 H0 Z M12.6,0 H24 V11.4 H12.6 Z M0,12.6 H11.4 V24 H0 Z M12.6,12.6 H24 V24 H12.6 Z"/>
-                    </Button>
+                    <Grid x:Name="StartButtonHost" VerticalAlignment="Stretch">
+                        <Button x:Name="StartButton" Style="{StaticResource BarButton}" Click="Start_Click"
+                                PreviewMouseRightButtonUp="StartButton_RightClick"
+                                MinWidth="{DynamicResource BtnMinW}" MinHeight="{DynamicResource BtnMinH}" ToolTip="Пуск">
+                            <Grid VerticalAlignment="Center" HorizontalAlignment="Center">
+                                <Path x:Name="StartDefaultLogo" Fill="{StaticResource LogoBrush}" Width="24" Height="24" Stretch="Uniform"
+                                      Data="M0,0 H11.4 V11.4 H0 Z M12.6,0 H24 V11.4 H12.6 Z M0,12.6 H11.4 V24 H0 Z M12.6,12.6 H24 V24 H12.6 Z"/>
+                                <Border x:Name="StartCustomBox" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                            </Grid>
+                        </Button>
+                        <Border x:Name="StartResizeGrip" Width="7" HorizontalAlignment="Right" VerticalAlignment="Stretch"
+                                Background="#01000000" Cursor="SizeWE" Margin="0,4,0,4"
+                                ToolTip="Потяните, чтобы изменить ширину кнопки «Пуск» (ПКМ — картинка / GIF)"
+                                MouseLeftButtonDown="StartResize_Down" MouseMove="StartResize_Move"
+                                MouseLeftButtonUp="StartResize_Up" LostMouseCapture="StartResize_LostCapture"
+                                MouseRightButtonUp="StartButton_RightClick"/>
+                    </Grid>
                     <Button x:Name="SearchButton" Style="{StaticResource BarButton}" Click="Search_Click"
-                            MinWidth="{DynamicResource ButtonWidth}" ToolTip="Поиск">
+                            MinWidth="{DynamicResource BtnMinW}" MinHeight="{DynamicResource BtnMinH}" ToolTip="Поиск">
                         <Canvas Width="22" Height="22">
                             <Ellipse Canvas.Left="2" Canvas.Top="2" Width="14" Height="14" StrokeThickness="2.2" Stroke="{DynamicResource Fg}"/>
                             <Line X1="14" Y1="14" X2="20.5" Y2="20.5" StrokeThickness="2.4" Stroke="{DynamicResource Fg}"
@@ -189,7 +215,7 @@
                         </Canvas>
                     </Button>
                     <Button x:Name="TaskViewButton" Style="{StaticResource BarButton}" Click="TaskView_Click"
-                            MinWidth="{DynamicResource ButtonWidth}" ToolTip="Представление задач">
+                            MinWidth="{DynamicResource BtnMinW}" MinHeight="{DynamicResource BtnMinH}" ToolTip="Представление задач">
                         <Canvas Width="24" Height="22">
                             <Rectangle Canvas.Left="8" Canvas.Top="1" Width="15" Height="13" RadiusX="2.5" RadiusY="2.5" Fill="#FFF4F4F4"/>
                             <Rectangle Canvas.Left="1" Canvas.Top="7" Width="15" Height="13" RadiusX="2.5" RadiusY="2.5"
@@ -207,7 +233,7 @@
                     <ItemsControl x:Name="TaskList" PreviewMouseMove="TaskList_DockMove" MouseLeave="TaskList_DockLeave">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
-                                <StackPanel Orientation="Horizontal"/>
+                                <StackPanel Orientation="{DynamicResource BarOrientation}"/>
                             </ItemsPanelTemplate>
                         </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
@@ -218,7 +244,7 @@
                                     PreviewMouseLeftButtonUp="Task_PreviewUp" MouseUp="Task_MouseUp"
                                     MouseEnter="Task_MouseEnter" MouseLeave="Task_MouseLeave"
                                     ContextMenuOpening="Task_ContextMenuOpening"
-                                    MinWidth="{DynamicResource ButtonWidth}" ToolTip="{Binding AppName}">
+                                    MinWidth="{DynamicResource BtnMinW}" MinHeight="{DynamicResource BtnMinH}" ToolTip="{Binding AppName}">
                                 <Button.ContextMenu>
                                     <ContextMenu/>
                                 </Button.ContextMenu>
@@ -335,22 +361,20 @@
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
                 </StackPanel>
+                <StackPanel x:Name="FoldersBox" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed" Margin="4,0,2,0"/>
             </StackPanel>
 
             <!-- Center zone -->
             <StackPanel x:Name="ZoneCenterPanel" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center">
-                <Border x:Name="MediaWidgetBox" Margin="4,4,6,4" Visibility="Collapsed" MouseRightButtonUp="MediaWidget_RightClick" PreviewMouseWheel="MediaWidget_Wheel">
-                    <StackPanel Orientation="Horizontal">
-                        <Button x:Name="MediaPrevBtn" Style="{StaticResource BarButton}" Padding="6,0" Click="MediaPrev_Click" ToolTip="Предыдущий трек">
-                            <TextBlock Style="{StaticResource Glyph}" Text="&#xE892;" FontSize="12"/>
-                        </Button>
-                        <Button Style="{StaticResource BarButton}" Padding="6,0" Click="MediaPlay_Click">
-                            <TextBlock x:Name="MediaPlayGlyph" Style="{StaticResource Glyph}" Text="&#xE768;" FontSize="14"/>
-                        </Button>
-                        <Button x:Name="MediaNextBtn" Style="{StaticResource BarButton}" Padding="6,0" Click="MediaNext_Click" ToolTip="Следующий трек">
-                            <TextBlock Style="{StaticResource Glyph}" Text="&#xE893;" FontSize="12"/>
-                        </Button>
-                        <Button x:Name="MediaInfoBtn" Style="{StaticResource BarButton}" Padding="6,0" Click="MediaSource_Click" ToolTip="Источник (ЛКМ: переключить, ПКМ: список)">
+                <Border x:Name="MediaWidgetBox" Margin="4,4,6,4" Padding="4,0" CornerRadius="8" BorderThickness="1"
+                        BorderBrush="Transparent" Background="Transparent" Visibility="Collapsed"
+                        PreviewMouseLeftButtonDown="MediaWidget_MouseDown" PreviewMouseMove="MediaWidget_MouseMove"
+                        PreviewMouseLeftButtonUp="MediaWidget_MouseUp"
+                        MouseRightButtonUp="MediaWidget_RightClick" PreviewMouseWheel="MediaWidget_Wheel">
+                    <StackPanel x:Name="MediaInnerPanel" Orientation="Horizontal">
+                        <Border x:Name="MediaCoverBox" Width="26" Height="26" CornerRadius="6" Margin="2,0,4,0"
+                                VerticalAlignment="Center" Visibility="Collapsed"/>
+                        <Button x:Name="MediaInfoBtn" Style="{StaticResource BarButton}" Padding="6,0" Click="MediaSource_Click" ToolTip="Источник (ЛКМ: переключить, ПКМ: список, перетащите для открепления)">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <StackPanel VerticalAlignment="Center" MaxWidth="170">
                                     <TextBlock x:Name="MediaTitle" Foreground="{DynamicResource Fg}" TextTrimming="CharacterEllipsis"/>
@@ -364,6 +388,15 @@
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
+                        </Button>
+                        <Button x:Name="MediaPrevBtn" Style="{StaticResource BarButton}" Padding="6,0" Click="MediaPrev_Click" ToolTip="Предыдущий трек">
+                            <TextBlock Style="{StaticResource Glyph}" Text="&#xE892;" FontSize="12"/>
+                        </Button>
+                        <Button x:Name="MediaPlayBtn" Style="{StaticResource BarButton}" Padding="6,0" Click="MediaPlay_Click">
+                            <TextBlock x:Name="MediaPlayGlyph" Style="{StaticResource Glyph}" Text="&#xE768;" FontSize="14"/>
+                        </Button>
+                        <Button x:Name="MediaNextBtn" Style="{StaticResource BarButton}" Padding="6,0" Click="MediaNext_Click" ToolTip="Следующий трек">
+                            <TextBlock Style="{StaticResource Glyph}" Text="&#xE893;" FontSize="12"/>
                         </Button>
                     </StackPanel>
                 </Border>
@@ -387,6 +420,17 @@
                 </Button>
                 <Button x:Name="WorkspaceWidgetBox" Style="{StaticResource BarButton}" Click="Workspace_Click" Padding="8,0" Visibility="Collapsed" ToolTip="Профили рабочего пространства">
                     <TextBlock x:Name="WorkspaceText" Foreground="{DynamicResource Fg}" FontSize="12" VerticalAlignment="Center" Text="📁 Default"/>
+                </Button>
+                <Button x:Name="EventWidgetBox" Style="{StaticResource BarButton}" Click="Clock_Click" Padding="6,0" Visibility="Collapsed" ToolTip="Ближайшее событие (клик — календарь)">
+                    <StackPanel x:Name="EventInnerPanel" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Background="{DynamicResource HoverBrush}" CornerRadius="5" Padding="5,2" Margin="0,0,7,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="EventDayText" Foreground="{DynamicResource AccentBrush}" FontSize="10.5" FontWeight="Bold" Text="ПН 7"/>
+                        </Border>
+                        <StackPanel VerticalAlignment="Center" MaxWidth="165">
+                            <TextBlock x:Name="EventTitleText" Foreground="{DynamicResource Fg}" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="EventTimeText" Foreground="{DynamicResource Fg2}" FontSize="10" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </StackPanel>
                 </Button>
                 <StackPanel x:Name="PluginsHost" Orientation="Horizontal" VerticalAlignment="Center"/>
             </StackPanel>
@@ -423,7 +467,7 @@
 
                     <ItemsControl x:Name="PinnedTray" ItemTemplate="{StaticResource TrayIconTemplate}" VerticalAlignment="Center">
                         <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
+                            <ItemsPanelTemplate><StackPanel Orientation="{DynamicResource BarOrientation}"/></ItemsPanelTemplate>
                         </ItemsControl.ItemsPanel>
                     </ItemsControl>
 
@@ -436,7 +480,7 @@
                 </StackPanel>
 
                 <Button x:Name="QuickButton" Style="{StaticResource BarButton}" Click="QuickSettings_Click" Padding="10,0">
-                    <StackPanel Orientation="Horizontal" Background="Transparent">
+                    <StackPanel x:Name="QuickIconsPanel" Orientation="Horizontal" Background="Transparent">
                         <TextBlock x:Name="NetGlyph" Style="{StaticResource Glyph}" Text="&#xE701;"/>
                         <TextBlock x:Name="VolumeGlyph" Style="{StaticResource Glyph}" Text="&#xE995;" Margin="10,0,0,0"
                                    Background="Transparent" MouseWheel="Volume_Wheel"/>
@@ -444,7 +488,7 @@
                     </StackPanel>
                 </Button>
                 <Button x:Name="ClockButton" Style="{StaticResource BarButton}" Click="Clock_Click" Margin="0,0,2,0" Padding="8,0">
-                    <StackPanel Orientation="Horizontal">
+                    <StackPanel x:Name="ClockOuterPanel" Orientation="Horizontal">
                         <StackPanel VerticalAlignment="Center">
                             <TextBlock x:Name="ClockText" HorizontalAlignment="Right" Foreground="{DynamicResource Fg}"/>
                             <TextBlock x:Name="DateText" HorizontalAlignment="Right" Foreground="{DynamicResource Fg}"/>
@@ -464,7 +508,7 @@
             <!-- Show desktop (far corner) -->
             <Border x:Name="ShowDesktopBox" Grid.Column="3" Width="10" Background="Transparent"
                     MouseLeftButtonUp="ShowDesktop_Click" MouseEnter="ShowDesktop_Enter" MouseLeave="ShowDesktop_Leave">
-                <Rectangle Width="1" HorizontalAlignment="Left" Margin="0,14" Fill="{DynamicResource Fg}" Opacity="0.3"/>
+                <Rectangle x:Name="ShowDesktopLine" Width="1" HorizontalAlignment="Left" Margin="0,14" Fill="{DynamicResource Fg}" Opacity="0.3"/>
             </Border>
         </Grid>
     </Grid>

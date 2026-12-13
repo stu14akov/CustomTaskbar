@@ -40,7 +40,7 @@ namespace CustomTaskbar
         private IntPtr _hwnd;
         private readonly DispatcherTimer _anim = new() { Interval = TimeSpan.FromMilliseconds(15) };
         private DateTime _animStart;
-        private int _finalY, _x;
+        private int _finalY, _x, _animOffsetX, _animOffsetY;
         private IntPtr _prevFg;
         private Native.OutsideClickWatcher _outsideWatcher;
         private CancellationTokenSource _searchCts;
@@ -116,6 +116,7 @@ namespace CustomTaskbar
             Background = Brushes.Transparent;
             int v = dark ? 1 : 0;
             Native.DwmSetWindowAttribute(_hwnd, 20, ref v, 4);
+            Native.ApplyCaptureExclusion(_hwnd, T.ExcludeFromCapture);
 
             // Follows the taskbar's own background settings (mode, colour, gradient, picture).
             var (acrylicTint, brush, neutral) = Surface.For(T);
@@ -256,23 +257,64 @@ namespace CustomTaskbar
             PowerDot.Visibility = UpdatePending() ? Visibility.Visible : Visibility.Collapsed;
             _newYear?.SetActive(string.Equals(T.EventEffect, "NewYear", StringComparison.OrdinalIgnoreCase));
 
-            // Size and place by the monitor of the bar that opens Start.
-            int barX = bar.Left + (bar.Right - bar.Left) / 2;
-            var monitor = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(barX, Math.Max(0, bar.Top - 1))).Bounds;
-            double scale = Native.DpiScaleAt(barX, Math.Max(0, bar.Top - 1)); if (scale <= 0) scale = 1;
+            // Size and place by the monitor and edge of the bar that opens Start.
+            int barW = Math.Max(1, bar.Right - bar.Left);
+            int barH = Math.Max(1, bar.Bottom - bar.Top);
+            int barCX = bar.Left + barW / 2;
+            int barCY = bar.Top + barH / 2;
+            var monitor = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(barCX, barCY)).Bounds;
+            double scale = Native.DpiScaleAt(barCX, barCY); if (scale <= 0) scale = 1;
+            int pad = (int)(8 * scale);
+            int gap = (int)(12 * scale);
+            bool vertical = barH > barW;
+            string edge = vertical
+                ? ((barCX - monitor.Left) <= (monitor.Right - barCX) ? "Left" : "Right")
+                : ((barCY - monitor.Top) <= (monitor.Bottom - barCY) ? "Top" : "Bottom");
+
             int w = Math.Min((int)(Width * scale), Math.Max(1, monitor.Width - (int)(16 * scale)));
-            int h = Math.Min((int)(Height * scale), Math.Max(1, bar.Top - monitor.Top - (int)(20 * scale)));
+            int h;
             bool center = T.StartPosition == "Center" || (T.StartPosition == "Auto" && barCentered);
-            int rawX = center ? bar.Left + (bar.Right - bar.Left - w) / 2 : bar.Left + (int)(12 * scale);
-            int minX = monitor.Left + (int)(8 * scale);
-            _x = Math.Clamp(rawX, minX, Math.Max(minX, monitor.Right - w - (int)(8 * scale)));
-            _finalY = Math.Max(monitor.Top + (int)(8 * scale), bar.Top - h - (int)(12 * scale));
+            int minX = monitor.Left + pad, maxX = Math.Max(minX, monitor.Right - w - pad);
+            int minY = monitor.Top + pad;
+
+            switch (edge)
+            {
+                case "Top":
+                    h = Math.Min((int)(Height * scale), Math.Max(1, monitor.Bottom - bar.Bottom - (int)(20 * scale)));
+                    _x = Math.Clamp(center ? bar.Left + (barW - w) / 2 : bar.Left + gap, minX, maxX);
+                    _finalY = Math.Min(Math.Max(minY, monitor.Bottom - h - pad), bar.Bottom + gap);
+                    _animOffsetX = 0; _animOffsetY = -(int)(40 * scale);
+                    break;
+                case "Left":
+                    w = Math.Min(w, Math.Max(1, monitor.Right - bar.Right - (int)(20 * scale)));
+                    h = Math.Min((int)(Height * scale), Math.Max(1, monitor.Height - pad * 2));
+                    maxX = Math.Max(minX, monitor.Right - w - pad);
+                    _x = Math.Min(maxX, bar.Right + gap);
+                    _finalY = Math.Clamp(center ? bar.Top + (barH - h) / 2 : bar.Top + gap, minY, Math.Max(minY, monitor.Bottom - h - pad));
+                    _animOffsetX = -(int)(30 * scale); _animOffsetY = 0;
+                    break;
+                case "Right":
+                    w = Math.Min(w, Math.Max(1, bar.Left - monitor.Left - (int)(20 * scale)));
+                    h = Math.Min((int)(Height * scale), Math.Max(1, monitor.Height - pad * 2));
+                    maxX = Math.Max(minX, monitor.Right - w - pad);
+                    _x = Math.Max(minX, bar.Left - w - gap);
+                    _finalY = Math.Clamp(center ? bar.Top + (barH - h) / 2 : bar.Top + gap, minY, Math.Max(minY, monitor.Bottom - h - pad));
+                    _animOffsetX = (int)(30 * scale); _animOffsetY = 0;
+                    break;
+                default: // Bottom
+                    h = Math.Min((int)(Height * scale), Math.Max(1, bar.Top - monitor.Top - (int)(20 * scale)));
+                    _x = Math.Clamp(center ? bar.Left + (barW - w) / 2 : bar.Left + gap, minX, maxX);
+                    _finalY = Math.Max(minY, bar.Top - h - gap);
+                    _animOffsetX = 0; _animOffsetY = (int)(40 * scale);
+                    break;
+            }
 
             Show();
+            Native.ApplyCaptureExclusion(_hwnd, T.ExcludeFromCapture);
             ForceForeground();
             bool anim = T.Animations;
             for (int pass = 0; pass < 2; pass++) // second pass: WPF may resize after moving to another DPI
-                Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, _x, anim ? _finalY + (int)(40 * scale) : _finalY, w, h, Native.SWP_SHOWWINDOW);
+                Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, anim ? _x + _animOffsetX : _x, anim ? _finalY + _animOffsetY : _finalY, w, h, Native.SWP_SHOWWINDOW);
             _outsideWatcher ??= new Native.OutsideClickWatcher(Dispatcher, IsPointInStartOrBar, OnGlobalMouseDownOutside);
             _outsideWatcher.Start();
             ApplyOuterShape(w, h);
@@ -315,8 +357,10 @@ namespace CustomTaskbar
         {
             double t = Math.Min(1, (DateTime.Now - _animStart).TotalMilliseconds / 220);
             double e = 1 - Math.Pow(1 - t, 3);
-            double scale = Native.GetDpiForWindow(_hwnd) / 96.0; if (scale <= 0) scale = 1;
-            Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, _x, _finalY + (int)Math.Round((1 - e) * 40 * scale), 0, 0, 0x1 | Native.SWP_NOACTIVATE);
+            Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST,
+                _x + (int)Math.Round((1 - e) * _animOffsetX),
+                _finalY + (int)Math.Round((1 - e) * _animOffsetY),
+                0, 0, 0x1 | Native.SWP_NOACTIVATE);
             Root.Opacity = e;
             if (t >= 1) _anim.Stop();
         }
@@ -690,6 +734,23 @@ namespace CustomTaskbar
                 var addMore = new MenuItem { Header = "Добавить папку...", Icon = Glyph("") };
                 addMore.Click += (_, _) => PinFolderBrowse_Click(null, null);
                 cm.Items.Add(addMore);
+                var toBar = new MenuItem { Header = "Закрепить как пилюлю на панели", Icon = Glyph("") };
+                toBar.Click += (_, _) =>
+                {
+                    T.TaskbarFolders ??= new();
+                    T.ShowFolderPills = true;
+                    string fn = Path.GetFileName(path.TrimEnd('\\', '/'));
+                    T.TaskbarFolders.Add(new TaskbarFolderGroup
+                    {
+                        Name = string.IsNullOrWhiteSpace(fn) ? path : fn,
+                        Glyph = "\xE8B7",
+                        FolderPath = path
+                    });
+                    T.Save();
+                    TaskbarHost.RefreshFolderPills();
+                    _owner?.RefreshSettingsUiIfOpen();
+                };
+                cm.Items.Add(toBar);
                 var unpin = new MenuItem { Header = "Убрать папку", Icon = Glyph("") };
                 unpin.Click += (_, _) =>
                 {
@@ -900,6 +961,25 @@ namespace CustomTaskbar
                     BuildPinPickerList();
                 };
                 cm.Items.Add(clearItem);
+
+                var toBar = new MenuItem { Header = "Закрепить как пилюлю на панели", Icon = Glyph("") };
+                toBar.Click += (_, _) =>
+                {
+                    T.TaskbarFolders ??= new();
+                    T.ShowFolderPills = true;
+                    var pins = (active ? T.StartPinned : ws.Pins)?.ToList() ?? new();
+                    T.TaskbarFolders.Add(new TaskbarFolderGroup
+                    {
+                        Name = wsName,
+                        Glyph = "\xE8F1",
+                        Items = pins
+                    });
+                    T.Save();
+                    TaskbarHost.RefreshFolderPills();
+                    _owner?.RefreshSettingsUiIfOpen();
+                    PinPickerStatus.Text = $"Пилюля «{wsName}» добавлена на панель";
+                };
+                cm.Items.Add(toBar);
 
                 if (T.StartPresets.Count > 1)
                 {

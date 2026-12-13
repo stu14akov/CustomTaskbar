@@ -263,6 +263,11 @@ namespace CustomTaskbar
             SliderRow(Lang.Get("Size_Font"), null, nameof(Theme.FontSize), 10, 16, pt);
 
             Header(Lang.Get("Size_ShapeHeader"));
+            Choice(Lang.Get("Pos_Label"), Lang.Get("Pos_Desc"), nameof(Theme.Position),
+                ("Bottom", Lang.Get("Pos_Bottom")),
+                ("Top", Lang.Get("Pos_Top")),
+                ("Left", Lang.Get("Pos_Left")),
+                ("Right", Lang.Get("Pos_Right")));
             SliderRow(Lang.Get("Size_Margin"), Lang.Get("Size_MarginDesc"), nameof(Theme.FloatingMargin), 0, 32, px);
             SliderRow(Lang.Get("Size_Radius"), null, nameof(Theme.CornerRadius), 0, 32, px);
             Choice(Lang.Get("Size_Align"), null, nameof(Theme.Alignment),
@@ -326,6 +331,7 @@ namespace CustomTaskbar
             Toggle("Игровой режим (экономия ресурсов)", "Снижать частоту опроса TelemetryService и WindowTracker в полноэкранном режиме", nameof(Theme.GameModeThrottle));
             Toggle("Горячие клавиши Win + 1..9", "Переключение и запуск закреплённых приложений с клавиатуры", nameof(Theme.WinNumberShortcuts));
             Toggle(Lang.Get("Beh_AutoHide"), Lang.Get("Beh_AutoHideDesc"), nameof(Theme.AutoHide));
+            Toggle(Lang.Get("Beh_ExcludeCapture"), Lang.Get("Beh_ExcludeCaptureDesc"), nameof(Theme.ExcludeFromCapture));
             Toggle(Lang.Get("Beh_AutoStart"), null, nameof(Theme.AutoStart));
             var adminToggle = new CheckBox { Style = (Style)Resources["ToggleSwitch"], IsChecked = T.AlwaysRunAsAdmin };
             adminToggle.Click += (_, _) =>
@@ -357,8 +363,10 @@ namespace CustomTaskbar
         private void PageStart()
         {
             Header(Lang.Get("Start_Header"));
-            Toggle(Lang.Get("Start_Custom"), Lang.Get("Start_CustomDesc"), nameof(Theme.CustomStart));
-            Toggle(Lang.Get("Start_WinKey"), Lang.Get("Start_WinKeyDesc"), nameof(Theme.WinKeyOpensStart));
+            Toggle(Lang.Get("Start_Custom"), Lang.Get("Start_CustomDesc"), nameof(Theme.CustomStart), rebuild: true);
+            Toggle(Lang.Get("Start_WinKey"), Lang.Get("Start_WinKeyDesc"), nameof(Theme.WinKeyOpensStart), rebuild: true);
+            Toggle(Lang.Get("Start_SecondWinKey"), Lang.Get("Start_SecondWinKeyDesc"),
+                nameof(Theme.SecondWinOpensWindowsStart), enabled: T.CustomStart && T.WinKeyOpensStart);
             Choice(Lang.Get("Start_Pos"), null, nameof(Theme.StartPosition),
                 ("Auto", Lang.Get("Start_PosAuto")), ("Center", Lang.Get("Start_PosCenter")), ("Left", Lang.Get("Start_PosLeft")));
             SliderRow(Lang.Get("Start_Cols"), null, nameof(Theme.StartColumns), 3, 9, "");
@@ -373,18 +381,151 @@ namespace CustomTaskbar
             Toggle(Lang.Get("Start_CustomSearch"), Lang.Get("Start_CustomSearchDesc"), nameof(Theme.CustomSearch));
             Toggle(Lang.Get("Start_SearchFiles"), Lang.Get("Start_SearchFilesDesc"), nameof(Theme.StartSearchFiles));
             Toggle(Lang.Get("Start_SearchWeb"), null, nameof(Theme.StartSearchWeb));
+
+            Header(Lang.Get("Start_BtnHeader"));
+            FileRow(Lang.Get("Start_BtnImage"), Lang.Get("Start_BtnImageDesc"), nameof(Theme.CustomStartImagePath), allowClear: true);
+            SliderRow(Lang.Get("Start_BtnWidth"), Lang.Get("Start_BtnWidthDesc"), nameof(Theme.StartButtonWidth), 0, 260, " px", zeroLabel: Lang.Get("Common_Auto"));
+            Choice(Lang.Get("Start_BtnStretch"), null, nameof(Theme.CustomStartImageStretch),
+                ("Auto", Lang.Get("Start_StretchAuto")),
+                ("Cover", Lang.Get("Start_StretchCover")),
+                ("Contain", Lang.Get("Start_StretchContain")));
         }
 
         private void PageWidgets()
         {
             Header(Lang.Get("Wid_Header"));
-            Toggle(Lang.Get("Wid_Media"), Lang.Get("Wid_MediaDesc"), nameof(Theme.WidgetMedia));
+            Toggle(Lang.Get("Wid_Media"), Lang.Get("Wid_MediaDesc"), nameof(Theme.WidgetMedia), rebuild: true);
+            Toggle(Lang.Get("Wid_MediaAdaptive"), Lang.Get("Wid_MediaAdaptiveDesc"), nameof(Theme.MediaAdaptiveColor), enabled: T.WidgetMedia);
+            Toggle(Lang.Get("Wid_MediaDetached"), Lang.Get("Wid_MediaDetachedDesc"), nameof(Theme.MediaDetached), enabled: T.WidgetMedia);
             Toggle(Lang.Get("Wid_Stats"), Lang.Get("Wid_StatsDesc"), nameof(Theme.WidgetStats));
             Toggle(Lang.Get("Wid_Net"), Lang.Get("Wid_NetDesc"), nameof(Theme.WidgetNetSpeed));
             Toggle("Виджет погоды на панели", "Краткая температура и иконка погоды (клик открывает прогноз и календарь)", nameof(Theme.WidgetWeather));
             TextRow("Город для погоды", "Оставьте пустым для автоопределения по IP", nameof(Theme.WeatherCity));
             Toggle("Таймер фокуса (Pomodoro)", "Компактный таймер 25/5 прямо на панели (ЛКМ — старт/пауза, ПКМ — меню)", nameof(Theme.WidgetPomodoro));
             Toggle("Переключатель профилей (Workspaces)", "Показывать активный профиль рабочего пространства на панели", nameof(Theme.WidgetWorkspace));
+            Toggle(Lang.Get("Wid_NextEvent"), Lang.Get("Wid_NextEventDesc"), nameof(Theme.WidgetNextEvent));
+
+            Header("Папки-пилюли на панели");
+            Toggle(Lang.Get("Wid_FolderPills"), Lang.Get("Wid_FolderPillsDesc"), nameof(Theme.ShowFolderPills), rebuild: true);
+            BuildFolderPillsSettingsUi();
+        }
+
+        private void BuildFolderPillsSettingsUi()
+        {
+            T.TaskbarFolders ??= new();
+            var actions = new WrapPanel { Margin = new Thickness(0, 4, 0, 8) };
+            actions.Children.Add(MakeSmallActionBtn("+ Новая папка-пилюля", () =>
+            {
+                T.ShowFolderPills = true;
+                T.TaskbarFolders.Add(new TaskbarFolderGroup
+                {
+                    Name = $"Папка {T.TaskbarFolders.Count + 1}",
+                    Glyph = "\xE8B7"
+                });
+                Changed(rebuild: true);
+            }));
+            actions.Children.Add(MakeSmallActionBtn("+ Из набора «Пуска»", () =>
+            {
+                var presets = TaskbarHost.GetStartPresetSnapshots();
+                if (presets.Count == 0) return;
+
+                var m = new ContextMenu();
+                foreach (var (name, pins) in presets)
+                {
+                    var mi = new MenuItem { Header = $"{name} ({pins.Count})" };
+                    var nCopy = name;
+                    var pCopy = pins.ToList();
+                    mi.Click += (_, _) =>
+                    {
+                        T.ShowFolderPills = true;
+                        T.TaskbarFolders.Add(new TaskbarFolderGroup
+                        {
+                            Name = nCopy,
+                            Glyph = "\xE8F1",
+                            Items = pCopy
+                        });
+                        Changed(rebuild: true);
+                    };
+                    m.Items.Add(mi);
+                }
+                m.PlacementTarget = PagePanel;
+                m.IsOpen = true;
+            }));
+            actions.Children.Add(MakeSmallActionBtn("+ Папка с диска...", () =>
+            {
+                var dlg = new Microsoft.Win32.OpenFolderDialog
+                {
+                    Title = "Выберите папку для пилюли на панели задач",
+                    InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+                };
+                if (dlg.ShowDialog(this) == true && System.IO.Directory.Exists(dlg.FolderName))
+                {
+                    T.ShowFolderPills = true;
+                    string fn = System.IO.Path.GetFileName(dlg.FolderName.TrimEnd('\\', '/'));
+                    T.TaskbarFolders.Add(new TaskbarFolderGroup
+                    {
+                        Name = string.IsNullOrWhiteSpace(fn) ? dlg.FolderName : fn,
+                        Glyph = "\xE8B7",
+                        FolderPath = dlg.FolderName
+                    });
+                    Changed(rebuild: true);
+                }
+            }));
+            PagePanel.Children.Add(actions);
+
+            for (int i = 0; i < T.TaskbarFolders.Count; i++)
+            {
+                var grp = T.TaskbarFolders[i];
+                int idx = i;
+                int count = (grp.Items?.Count ?? 0);
+                string desc = !string.IsNullOrWhiteSpace(grp.FolderPath)
+                    ? (count > 0 ? $"Элементов: {count} · Папка: {grp.FolderPath}" : $"Папка: {grp.FolderPath}")
+                    : $"Закреплено программ: {count}";
+
+                var rowBtns = new StackPanel { Orientation = Orientation.Horizontal };
+                if (idx > 0)
+                {
+                    var up = MakeSmallActionBtn("↑", () =>
+                    {
+                        (T.TaskbarFolders[idx - 1], T.TaskbarFolders[idx]) = (T.TaskbarFolders[idx], T.TaskbarFolders[idx - 1]);
+                        Changed(rebuild: true);
+                    });
+                    rowBtns.Children.Add(up);
+                }
+                if (idx < T.TaskbarFolders.Count - 1)
+                {
+                    var dn = MakeSmallActionBtn("↓", () =>
+                    {
+                        (T.TaskbarFolders[idx + 1], T.TaskbarFolders[idx]) = (T.TaskbarFolders[idx], T.TaskbarFolders[idx + 1]);
+                        Changed(rebuild: true);
+                    });
+                    rowBtns.Children.Add(dn);
+                }
+                rowBtns.Children.Add(MakeSmallActionBtn("Удалить", () =>
+                {
+                    T.TaskbarFolders.RemoveAt(idx);
+                    Changed(rebuild: true);
+                }));
+                Card($"{grp.Name}", desc, rowBtns, enabled: T.ShowFolderPills);
+            }
+        }
+
+        private Button MakeSmallActionBtn(string text, Action onClick)
+        {
+            var b = new Button
+            {
+                Content = text,
+                Padding = new Thickness(12, 6, 12, 6),
+                Margin = new Thickness(0, 0, 6, 4),
+                Cursor = System.Windows.Input.Cursors.Hand,
+                Background = (Brush)Resources["ControlBrush"],
+                Foreground = (Brush)Resources["TextBrush"],
+                BorderBrush = (Brush)Resources["LineBrush"],
+                BorderThickness = new Thickness(1),
+                FontSize = 12
+            };
+            b.Click += (_, _) => onClick();
+            return b;
         }
 
         private static string CustomThemesFile => System.IO.Path.Combine(Theme.Folder, "user_themes.json");
@@ -1059,20 +1200,22 @@ namespace CustomTaskbar
             });
         }
 
-        private void Toggle(string title, string desc, string prop, bool rebuild = false)
+        private void Toggle(string title, string desc, string prop, bool rebuild = false, bool enabled = true)
         {
             var p = Prop(prop);
             var cb = new CheckBox { Style = (Style)Resources["ToggleSwitch"], IsChecked = (bool)p.GetValue(T) };
             cb.Click += (_, _) => { p.SetValue(T, cb.IsChecked == true); Changed(rebuild); };
-            Card(title, desc, cb);
+            Card(title, desc, cb, enabled);
         }
 
-        private void SliderRow(string title, string desc, string prop, double min, double max, string unit, bool percent = false)
+        private void SliderRow(string title, string desc, string prop, double min, double max, string unit, bool percent = false, string zeroLabel = null)
         {
             var p = Prop(prop);
             double Get() => Convert.ToDouble(p.GetValue(T));
             var label = new TextBlock { Width = 64, TextAlignment = TextAlignment.Right, Foreground = (Brush)Resources["Text2Brush"], VerticalAlignment = VerticalAlignment.Center };
-            void Show(double v) => label.Text = percent ? $"{v * 100:0}%" : $"{v:0}{unit}";
+            void Show(double v) => label.Text = (!string.IsNullOrEmpty(zeroLabel) && v <= 0.001)
+                ? zeroLabel
+                : (percent ? $"{v * 100:0}%" : $"{v:0}{unit}");
             var s = new Slider { Minimum = min, Maximum = max, Value = Get(), Width = 220, VerticalAlignment = VerticalAlignment.Center };
             if (!percent) { s.IsSnapToTickEnabled = true; s.TickFrequency = 1; }
             Show(Get());
@@ -1213,15 +1356,30 @@ namespace CustomTaskbar
             Card(title, desc, row);
         }
 
-        private void FileRow(string title, string desc, string prop)
+        private void FileRow(string title, string desc, string prop, bool allowClear = false)
         {
             var p = Prop(prop);
             var name = new TextBlock
             {
                 Text = string.IsNullOrEmpty(p.GetValue(T) as string) ? Lang.Get("Common_NotSelected") : System.IO.Path.GetFileName((string)p.GetValue(T)),
                 Foreground = (Brush)Resources["Text2Brush"], VerticalAlignment = VerticalAlignment.Center,
-                MaxWidth = 220, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 0, 12, 0)
+                MaxWidth = 200, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 0, 10, 0)
             };
+            var clearBtn = allowClear ? new Button
+            {
+                Content = Lang.Get("Common_Clear"), Style = (Style)Resources["Btn"], Margin = new Thickness(0, 0, 8, 0),
+                Visibility = string.IsNullOrEmpty(p.GetValue(T) as string) ? Visibility.Collapsed : Visibility.Visible
+            } : null;
+            if (clearBtn != null)
+            {
+                clearBtn.Click += (_, _) =>
+                {
+                    p.SetValue(T, "");
+                    name.Text = Lang.Get("Common_NotSelected");
+                    clearBtn.Visibility = Visibility.Collapsed;
+                    Changed();
+                };
+            }
             var browse = new Button { Content = Lang.Get("Common_Browse"), Style = (Style)Resources["Btn"] };
             browse.Click += (_, _) =>
             {
@@ -1229,10 +1387,13 @@ namespace CustomTaskbar
                 if (dlg.ShowDialog(this) != true) return;
                 p.SetValue(T, dlg.FileName);
                 name.Text = System.IO.Path.GetFileName(dlg.FileName);
+                if (clearBtn != null) clearBtn.Visibility = Visibility.Visible;
                 Changed();
             };
             var row = new StackPanel { Orientation = Orientation.Horizontal };
-            row.Children.Add(name); row.Children.Add(browse);
+            row.Children.Add(name);
+            if (clearBtn != null) row.Children.Add(clearBtn);
+            row.Children.Add(browse);
             Card(title, desc, row);
         }
 
@@ -1291,7 +1452,35 @@ namespace CustomTaskbar
                 return c;
             }
 
-            // Переопределение высоты
+            // Переопределение края экрана на выбранном мониторе
+            var posCombo = new ComboBox { Style = (Style)Resources["Win11Combo"], MinWidth = 180 };
+            var posOpts = new[]
+            {
+                ("",       Lang.Get("Pos_Inherit")),
+                ("Bottom", Lang.Get("Pos_Bottom")),
+                ("Top",    Lang.Get("Pos_Top")),
+                ("Left",   Lang.Get("Pos_Left")),
+                ("Right",  Lang.Get("Pos_Right")),
+            };
+            string curMonPos = mc?.Position ?? "";
+            int posSel = 0;
+            for (int i = 0; i < posOpts.Length; i++)
+            {
+                posCombo.Items.Add(new ComboBoxItem { Content = posOpts[i].Item2, Tag = posOpts[i].Item1 });
+                if (string.Equals(posOpts[i].Item1, curMonPos, StringComparison.OrdinalIgnoreCase)) posSel = i;
+            }
+            posCombo.SelectedIndex = posSel;
+            posCombo.SelectionChanged += (_, _) =>
+            {
+                if (posCombo.SelectedItem is ComboBoxItem ci && ci.Tag is string val)
+                {
+                    EnsureMc().Position = string.IsNullOrEmpty(val) ? null : val;
+                    Changed();
+                }
+            };
+            Card($"{Lang.Get("Pos_Label")} на {_selectedMonDevice}", Lang.Get("Pos_Desc"), posCombo, T.ShowOnAllDisplays);
+
+            // Переопределение высоты / толщины
             var hSlider = new Slider { Minimum = 32, Maximum = 80, Value = mc?.Height ?? T.Height, Width = 180, IsSnapToTickEnabled = true, TickFrequency = 1 };
             var hLbl = new TextBlock { Text = $"{(int)hSlider.Value}px", Width = 44, VerticalAlignment = VerticalAlignment.Center, Foreground = (Brush)Resources["Text2Brush"] };
             hSlider.ValueChanged += (_, e) => { EnsureMc().Height = (int)e.NewValue; hLbl.Text = $"{(int)e.NewValue}px"; Changed(); };
@@ -1319,12 +1508,14 @@ namespace CustomTaskbar
         private static readonly (string id, string label)[] LayoutModules =
         {
             ("Apps",      "🪟 Пуск и окна"),
+            ("Folders",   "📁 Папки-пилюли"),
             ("Media",     "🎵 Медиаплеер"),
             ("Stats",     "📊 ЦП и ОЗУ"),
             ("Net",       "🌐 Сеть (скорость)"),
             ("Weather",   "☀ Погода"),
             ("Pomodoro",  "🍅 Таймер Pomodoro"),
             ("Workspace", "📁 Профили (Workspaces)"),
+            ("Event",     "📅 Ближайшее событие"),
             ("Plugins",   "🔌 Плагины"),
             ("Tray",      "📌 Трей и язык"),
             ("Quick",     "🔊 Сеть / Звук / Батарея"),
@@ -1343,9 +1534,17 @@ namespace CustomTaskbar
                 Margin = new Thickness(0, 0, 0, 12)
             });
 
-            T.ZoneLeft ??= new() { "Apps" };
+            T.ZoneLeft ??= new() { "Apps", "Folders" };
             T.ZoneCenter ??= new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Plugins" };
             T.ZoneRight ??= new() { "Tray", "Quick", "Clock" };
+            if (!T.ZoneLeft.Contains("Folders", StringComparer.OrdinalIgnoreCase)
+                && !T.ZoneCenter.Contains("Folders", StringComparer.OrdinalIgnoreCase)
+                && !T.ZoneRight.Contains("Folders", StringComparer.OrdinalIgnoreCase))
+            {
+                int appsIdx = T.ZoneLeft.FindIndex(x => string.Equals(x, "Apps", StringComparison.OrdinalIgnoreCase));
+                if (appsIdx >= 0) T.ZoneLeft.Insert(appsIdx + 1, "Folders");
+                else T.ZoneLeft.Add("Folders");
+            }
 
             var cols = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 12) };
             cols.Children.Add(BuildZoneColumn("Левая зона", T.ZoneLeft));
@@ -1355,7 +1554,7 @@ namespace CustomTaskbar
 
             ActionRow("Сбросить раскладку", "Вернуть расположение блоков по умолчанию", "Сбросить", () =>
             {
-                T.ZoneLeft = new() { "Apps" };
+                T.ZoneLeft = new() { "Apps", "Folders" };
                 T.ZoneCenter = new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Plugins" };
                 T.ZoneRight = new() { "Tray", "Quick", "Clock" };
                 Changed(rebuild: true);
@@ -1589,6 +1788,7 @@ namespace CustomTaskbar
             row.Children.Add(checkBtn);
             row.Children.Add(toggle);
             Card(Lang.Get("Beh_AutoUpdate"), Lang.Get("Beh_AutoUpdateDesc"), row);
+            TextRow(Lang.Get("Upd_InsiderKey"), Lang.Get("Upd_InsiderKeyDesc"), nameof(Theme.InsiderKey));
         }
     }
 }

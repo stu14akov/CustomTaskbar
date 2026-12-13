@@ -171,6 +171,7 @@ namespace CustomTaskbar
                 win.Background = Brushes.Transparent;
                 int v = dark ? 1 : 0;
                 Native.DwmSetWindowAttribute(hwnd, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, ref v, 4);
+                Native.ApplyCaptureExclusion(hwnd, t.ExcludeFromCapture);
 
                 if (!neutral)
                 {

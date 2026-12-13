@@ -74,6 +74,37 @@ namespace CustomTaskbar
 
         private static unsafe List<MetadataReference> BuildReferences()
         {
+            // Гарантируем, что базовые, сетевые и GUI-сборки (+ их транзитивные ссылки вроде System.Private.Uri) загружены в AppDomain.
+            _ = typeof(System.Net.Http.HttpClient).Assembly;
+            _ = typeof(System.Net.Http.Headers.AuthenticationHeaderValue).Assembly;
+            _ = typeof(Uri).Assembly;
+            _ = typeof(System.Text.Json.JsonSerializer).Assembly;
+            _ = typeof(Enumerable).Assembly;
+            _ = typeof(Microsoft.Win32.Registry).Assembly;
+            _ = typeof(System.Windows.Window).Assembly;
+            _ = typeof(System.Windows.Media.Brush).Assembly;
+            _ = typeof(System.Windows.Point).Assembly;
+            _ = typeof(System.Windows.Forms.Screen).Assembly;
+            _ = typeof(System.Drawing.Point).Assembly;
+            _ = typeof(System.Xaml.XamlReader).Assembly;
+            var visitedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var q = new Queue<Assembly>(AppDomain.CurrentDomain.GetAssemblies());
+            while (q.Count > 0)
+            {
+                var cur = q.Dequeue();
+                var curName = cur.GetName().Name ?? "";
+                if (!visitedNames.Add(curName)) continue;
+                if (curName.StartsWith("Microsoft.CodeAnalysis", StringComparison.OrdinalIgnoreCase)) continue;
+                foreach (var refName in cur.GetReferencedAssemblies())
+                {
+                    if (!string.IsNullOrEmpty(refName.CultureName) || string.IsNullOrEmpty(refName.Name)) continue;
+                    if (!visitedNames.Contains(refName.Name))
+                    {
+                        try { q.Enqueue(Assembly.Load(refName)); } catch { }
+                    }
+                }
+            }
+
             var refs = new List<MetadataReference>();
             var seen = new HashSet<Assembly>();
             foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())

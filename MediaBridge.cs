@@ -26,6 +26,8 @@ namespace CustomTaskbar
         public bool IsPauseEnabled { get; set; }
         public bool IsNextEnabled { get; set; }
         public bool IsPrevEnabled { get; set; }
+        public string ThumbnailBase64 { get; set; } = "";
+        public string CoverColorHex { get; set; } = "";
     }
 
     /// <summary>
@@ -41,6 +43,10 @@ namespace CustomTaskbar
             public string Artist;
             public string Album;
             public string Subtitle;
+            public string ThumbTrackSig;
+            public string ThumbnailBase64;
+            public string CoverColorHex;
+            public int ThumbAttempts;
             public bool WasPlaying;
             public DateTime At;
         }
@@ -209,6 +215,23 @@ namespace CustomTaskbar
                     return null;
                 }
 
+                string trackSig = $"{title}\n{artist}\n{album}";
+                bool sameThumbTrack = cached != null && string.Equals(cached.ThumbTrackSig, trackSig, StringComparison.Ordinal);
+                string thumbB64 = sameThumbTrack ? (cached.ThumbnailBase64 ?? "") : "";
+                string coverHex = sameThumbTrack ? (cached.CoverColorHex ?? "") : "";
+                int thumbAttempts = sameThumbTrack ? cached.ThumbAttempts : 0;
+
+                if (string.IsNullOrEmpty(thumbB64) && thumbAttempts < 2 && props?.Thumbnail != null)
+                {
+                    thumbAttempts++;
+                    var extracted = await TryExtractThumbAsync(props.Thumbnail).ConfigureAwait(false);
+                    if (!string.IsNullOrEmpty(extracted.base64))
+                    {
+                        thumbB64 = extracted.base64;
+                        coverHex = extracted.colorHex;
+                    }
+                }
+
                 lock (_lock)
                 {
                     if (!string.IsNullOrWhiteSpace(title) || cached == null)
@@ -219,12 +242,20 @@ namespace CustomTaskbar
                             Artist = artist,
                             Album = album,
                             Subtitle = subtitle,
+                            ThumbTrackSig = trackSig,
+                            ThumbnailBase64 = thumbB64,
+                            CoverColorHex = coverHex,
+                            ThumbAttempts = thumbAttempts,
                             WasPlaying = playing,
                             At = now
                         };
                     }
                     else
                     {
+                        cached.ThumbTrackSig = trackSig;
+                        cached.ThumbnailBase64 = thumbB64;
+                        cached.CoverColorHex = coverHex;
+                        cached.ThumbAttempts = thumbAttempts;
                         cached.WasPlaying = playing;
                     }
                 }
@@ -243,10 +274,131 @@ namespace CustomTaskbar
                     IsPlayEnabled = ctrls?.IsPlayEnabled == true,
                     IsPauseEnabled = ctrls?.IsPauseEnabled == true,
                     IsNextEnabled = ctrls?.IsNextEnabled == true,
-                    IsPrevEnabled = ctrls?.IsPreviousEnabled == true
+                    IsPrevEnabled = ctrls?.IsPreviousEnabled == true,
+                    ThumbnailBase64 = thumbB64,
+                    CoverColorHex = coverHex
                 };
             }
             catch { return null; }
+        }
+
+        private static async Task<(string base64, string colorHex)> TryExtractThumbAsync(Windows.Storage.Streams.IRandomAccessStreamReference thumbRef)
+        {
+            if (thumbRef == null) return ("", "");
+            try
+            {
+                var openTask = thumbRef.OpenReadAsync().AsTask();
+                if (await Task.WhenAny(openTask, Task.Delay(800)).ConfigureAwait(false) != openTask)
+                    return ("", "");
+                using var ras = await openTask.ConfigureAwait(false);
+                if (ras == null || ras.Size == 0) return ("", "");
+
+                using var srcStream = ras.AsStreamForRead();
+                using var mem = new MemoryStream();
+                await srcStream.CopyToAsync(mem).ConfigureAwait(false);
+                if (mem.Length == 0 || mem.Length > 8 * 1024 * 1024) return ("", "");
+                mem.Position = 0;
+
+                using var orig = System.Drawing.Image.FromStream(mem, useEmbeddedColorManagement: false, validateImageData: true);
+                const int size = 72;
+                using var thumb = new System.Drawing.Bitmap(size, size, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                using (var g = System.Drawing.Graphics.FromImage(thumb))
+                {
+                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+                    g.Clear(System.Drawing.Color.Transparent);
+                    g.DrawImage(orig, 0, 0, size, size);
+                }
+
+                string colorHex = ExtractCoverHex(thumb);
+                using var outMs = new MemoryStream();
+                thumb.Save(outMs, System.Drawing.Imaging.ImageFormat.Png);
+                return (Convert.ToBase64String(outMs.ToArray()), colorHex);
+            }
+            catch { return ("", ""); }
+        }
+
+        private static string ExtractCoverHex(System.Drawing.Bitmap bmp)
+        {
+            double vr = 0, vg = 0, vb = 0, vw = 0;
+            double ar = 0, ag = 0, ab = 0, aw = 0;
+            int w = bmp.Width, h = bmp.Height;
+
+            for (int y = 2; y < h - 2; y += 2)
+            {
+                for (int x = 2; x < w - 2; x += 2)
+                {
+                    var px = bmp.GetPixel(x, y);
+                    if (px.A < 128) continue;
+
+                    double r = px.R, g = px.G, b = px.B;
+                    double max = Math.Max(r, Math.Max(g, b));
+                    double min = Math.Min(r, Math.Min(g, b));
+                    double sat = max > 1 ? (max - min) / max : 0;
+
+                    ar += r; ag += g; ab += b; aw += 1;
+                    if (sat > 0.25 && max > 32 && min < 235)
+                    {
+                        double weight = 1.0 + sat * sat * 5.0;
+                        vr += r * weight; vg += g * weight; vb += b * weight; vw += weight;
+                    }
+                }
+            }
+
+            if (aw < 1) return "";
+            double cr = vw >= 10 ? vr / vw : ar / aw;
+            double cg = vw >= 10 ? vg / vw : ag / aw;
+            double cb = vw >= 10 ? vb / vw : ab / aw;
+
+            // Переводим в HSL и приводим яркость в диапазон насыщенных читаемых оттенков под белый текст.
+            RgbToHsl(cr / 255.0, cg / 255.0, cb / 255.0, out double hue, out double s, out double l);
+            if (s < 0.08)
+            {
+                l = Math.Clamp(l, 0.18, 0.30);
+            }
+            else
+            {
+                s = Math.Clamp(s * 1.15, 0.38, 0.88);
+                l = Math.Clamp(l, 0.26, 0.44);
+            }
+            HslToRgb(hue, s, l, out double nr, out double ng, out double nb);
+            byte R = (byte)Math.Clamp((int)Math.Round(nr * 255), 0, 255);
+            byte G = (byte)Math.Clamp((int)Math.Round(ng * 255), 0, 255);
+            byte B = (byte)Math.Clamp((int)Math.Round(nb * 255), 0, 255);
+            return $"#E8{R:X2}{G:X2}{B:X2}";
+        }
+
+        private static void RgbToHsl(double r, double g, double b, out double h, out double s, out double l)
+        {
+            double max = Math.Max(r, Math.Max(g, b)), min = Math.Min(r, Math.Min(g, b));
+            l = (max + min) / 2.0;
+            if (Math.Abs(max - min) < 1e-6) { h = 0; s = 0; return; }
+            double d = max - min;
+            s = l > 0.5 ? d / (2.0 - max - min) : d / (max + min);
+            if (max == r) h = (g - b) / d + (g < b ? 6 : 0);
+            else if (max == g) h = (b - r) / d + 2;
+            else h = (r - g) / d + 4;
+            h /= 6.0;
+        }
+
+        private static void HslToRgb(double h, double s, double l, out double r, out double g, out double b)
+        {
+            if (s < 1e-6) { r = g = b = l; return; }
+            double q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+            double p = 2 * l - q;
+            static double Hue2Rgb(double p, double q, double t)
+            {
+                if (t < 0) t += 1;
+                if (t > 1) t -= 1;
+                if (t < 1.0 / 6.0) return p + (q - p) * 6 * t;
+                if (t < 1.0 / 2.0) return q;
+                if (t < 2.0 / 3.0) return p + (q - p) * (2.0 / 3.0 - t) * 6;
+                return p;
+            }
+            r = Hue2Rgb(p, q, h + 1.0 / 3.0);
+            g = Hue2Rgb(p, q, h);
+            b = Hue2Rgb(p, q, h - 1.0 / 3.0);
         }
 
         /// <summary>

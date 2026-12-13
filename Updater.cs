@@ -3,10 +3,13 @@ using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using Microsoft.Win32;
 
 namespace CustomTaskbar
 {
@@ -25,16 +28,33 @@ namespace CustomTaskbar
     internal static class Updater
     {
         private const string LatestReleaseApi = "https://api.github.com/repos/stu14akov/CustomTaskbar/releases/latest";
-        private static readonly HttpClient Http = CreateClient();
+        private const string InsiderApiBase = "https://tg-sub-bot-p1yy.onrender.com";
+        private static readonly HttpClient Http = CreateClient(TimeSpan.FromSeconds(35));
+        private static readonly HttpClient DownloadHttp = CreateClient(TimeSpan.FromMinutes(10));
         private static int _autoStarted;
         private static int _installing;
 
-        private static HttpClient CreateClient()
+        private static HttpClient CreateClient(TimeSpan timeout)
         {
-            var c = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
-            c.DefaultRequestHeaders.UserAgent.ParseAdd("CustomTaskbar/2.2");
+            var c = new HttpClient { Timeout = timeout };
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("CustomTaskbar/2.3");
             c.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
             return c;
+        }
+
+        private static string GetDeviceHwid()
+        {
+            try
+            {
+                string machineGuid = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Cryptography")?.GetValue("MachineGuid")?.ToString() ?? "";
+                string raw = $"{machineGuid}|{Environment.MachineName}|{Environment.ProcessorCount}";
+                byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(raw));
+                return Convert.ToHexString(hash).Substring(0, 24).ToLowerInvariant();
+            }
+            catch
+            {
+                return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Environment.MachineName))).Substring(0, 24).ToLowerInvariant();
+            }
         }
 
         public static Version CurrentVersion
@@ -73,6 +93,56 @@ namespace CustomTaskbar
         }
 
         public static async Task<UpdateCheckResult> CheckAsync()
+        {
+            string insiderKey = TaskbarHost.Theme?.InsiderKey?.Trim();
+            if (!string.IsNullOrEmpty(insiderKey))
+                return await CheckInsiderAsync(insiderKey).ConfigureAwait(false);
+            return await CheckGitHubAsync().ConfigureAwait(false);
+        }
+
+        private static async Task<UpdateCheckResult> CheckInsiderAsync(string key)
+        {
+            try
+            {
+                string url = $"{InsiderApiBase}/api/update?key={Uri.EscapeDataString(key)}&hwid={Uri.EscapeDataString(GetDeviceHwid())}&ver={Uri.EscapeDataString(CurrentVersionTag)}";
+                using var resp = await Http.GetAsync(url).ConfigureAwait(false);
+                string json = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                using var doc = JsonDocument.Parse(json);
+                var root = doc.RootElement;
+
+                bool ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
+                if (!resp.IsSuccessStatusCode || !ok)
+                {
+                    string msg = root.TryGetProperty("message", out var mEl) ? mEl.GetString() : $"HTTP {(int)resp.StatusCode}";
+                    return new UpdateCheckResult { Error = msg };
+                }
+
+                bool hasRel = root.TryGetProperty("hasRelease", out var hrEl) && hrEl.GetBoolean();
+                if (!hasRel)
+                    return new UpdateCheckResult { Success = true, UpdateAvailable = false, LatestTag = CurrentVersionTag };
+
+                string tag = root.TryGetProperty("latestTag", out var tagEl) ? tagEl.GetString() : null;
+                string dlUrl = root.TryGetProperty("downloadUrl", out var dlEl) ? dlEl.GetString() : null;
+                var remote = ParseVersion(tag);
+                if (remote == null)
+                    return new UpdateCheckResult { Error = "Некорректная версия релиза" };
+
+                bool newer = remote > CurrentVersion;
+                return new UpdateCheckResult
+                {
+                    Success = true,
+                    UpdateAvailable = newer && !string.IsNullOrEmpty(dlUrl),
+                    LatestTag = tag ?? $"v{remote.Major}.{remote.Minor}",
+                    DownloadUrl = dlUrl
+                };
+            }
+            catch (Exception ex)
+            {
+                return new UpdateCheckResult { Error = ex.Message };
+            }
+        }
+
+        private static async Task<UpdateCheckResult> CheckGitHubAsync()
         {
             try
             {
@@ -155,7 +225,7 @@ namespace CustomTaskbar
                     stagedExe = Path.Combine(Path.GetTempPath(), "CustomTaskbar.update.exe");
                 }
 
-                using (var resp = await Http.GetAsync(downloadUrl, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
+                using (var resp = await DownloadHttp.GetAsync(downloadUrl, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
                 {
                     resp.EnsureSuccessStatusCode();
                     using var src = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);

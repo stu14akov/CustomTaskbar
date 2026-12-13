@@ -19,6 +19,7 @@ namespace CustomTaskbar
         public static bool UsingSystem { get; set; }
 
         private static readonly List<MainWindow> _bars = new();
+        private static FloatingMediaWindow _floatingMedia;
         private static DispatcherTimer _syncTimer;
         private static bool _inSync;
         private static bool _shuttingDown;
@@ -39,8 +40,7 @@ namespace CustomTaskbar
             SyncCore();
 
             WinKeyHook.WinPressedAlone += () =>
-                Application.Current?.Dispatcher.BeginInvoke(() =>
-                    (BarUnderCursor() ?? Primary)?.OpenStart(search: false));
+                Application.Current?.Dispatcher.BeginInvoke(HandleWinKeyPressed);
             WinKeyHook.WinNumberPressed += n =>
                 Application.Current?.Dispatcher.BeginInvoke(() =>
                     (BarUnderCursor() ?? Primary)?.ActivateSlot(n - 1));
@@ -48,11 +48,60 @@ namespace CustomTaskbar
             Updater.StartAutoCheckIfEnabled();
         }
 
+        private static void HandleWinKeyPressed()
+        {
+            if (UsingSystem || Theme == null) { Native.WinKey(); return; }
+            if (!Theme.CustomStart) { (BarUnderCursor() ?? Primary)?.OpenStart(search: false); return; }
+
+            var openBar = _bars.FirstOrDefault(b => b.IsStartOpen);
+            if (openBar != null)
+            {
+                if (Theme.SecondWinOpensWindowsStart)
+                {
+                    openBar.CloseStartWithoutRestoringFocus();
+                    Native.WinKey();
+                }
+                else
+                {
+                    openBar.OpenStart(search: false);
+                }
+                return;
+            }
+
+            if (Theme.SecondWinOpensWindowsStart && IsWindowsStartForeground())
+            {
+                // Не зацикливаем переключение: третье нажатие Win закрывает системный «Пуск».
+                Native.WinKey();
+                return;
+            }
+
+            (BarUnderCursor() ?? Primary)?.OpenStart(search: false);
+        }
+
+        private static bool IsWindowsStartForeground()
+        {
+            IntPtr fg = Native.GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+            Native.GetWindowThreadProcessId(fg, out uint pid);
+            if (pid == 0) return false;
+            try
+            {
+                using var proc = System.Diagnostics.Process.GetProcessById((int)pid);
+                string name = proc.ProcessName;
+                return string.Equals(name, "StartMenuExperienceHost", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(name, "SearchHost", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(name, "SearchApp", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(name, "SearchUI", StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
         public static void UpdateGameMode()
         {
             bool anyFullscreen = Theme?.GameModeThrottle == true && _bars.Any(b => b.IsFullscreenHidden);
             TelemetryService.SetFullscreenMode(anyFullscreen);
             foreach (var b in _bars) b.SetGameModeThrottle(anyFullscreen);
+            SyncFloatingMediaNow();
         }
 
         public static void ReloadPlugins()
@@ -327,6 +376,32 @@ namespace CustomTaskbar
                 b.RefreshStartPins();
         }
 
+        public static void RefreshFolderPills()
+        {
+            foreach (var b in _bars.ToList())
+                b.RebuildFolderPills();
+        }
+
+        public static List<(string name, List<string> pins)> GetStartPresetSnapshots()
+        {
+            var res = new List<(string name, List<string> pins)>();
+            if (Theme == null) return res;
+            EnsureStartPresets();
+            if (Theme.StartPresets != null && Theme.StartPresets.Count > 0)
+            {
+                foreach (var p in Theme.StartPresets)
+                {
+                    if (p == null) continue;
+                    bool active = string.Equals(p.Name, Theme.ActiveStartPreset, StringComparison.OrdinalIgnoreCase);
+                    var src = active ? (Theme.StartPinned ?? new()) : (p.Pins ?? new());
+                    if (src.Count > 0) res.Add((p.Name, src.ToList()));
+                }
+            }
+            if (res.Count == 0 && Theme.StartPinned != null && Theme.StartPinned.Count > 0)
+                res.Add((Theme.ActiveStartPreset ?? "Основной", Theme.StartPinned.ToList()));
+            return res;
+        }
+
         public static void HoldAllBarsForClick(int ms = 1500)
         {
             foreach (var b in _bars.ToList())
@@ -394,6 +469,7 @@ namespace CustomTaskbar
                 b.ApplySettingsCore(pins);
                 pins = false;
             }
+            SyncFloatingMediaNow();
         }
 
         private static bool NeedsDisplaySync()
@@ -418,7 +494,72 @@ namespace CustomTaskbar
 
         public static void RequestSave() => (Primary ?? _bars.FirstOrDefault())?.RequestSave();
 
-        public static void BeginShutdown() => _shuttingDown = true;
+        public static void SyncFloatingMediaNow() => SyncFloatingMedia(TelemetryService.Current);
+
+        public static void SyncFloatingMedia(TelemetrySnapshot snap)
+        {
+            if (Theme == null || UsingSystem || _shuttingDown
+                || !Theme.WidgetMedia || !Theme.MediaDetached
+                || (Theme.HideOnFullscreen && _bars.Any(b => b.IsFullscreenHidden))
+                || snap?.Media == null)
+            {
+                if (_floatingMedia != null && _floatingMedia.IsVisible && !_floatingMedia.IsDragging)
+                    _floatingMedia.Hide();
+                return;
+            }
+
+            _floatingMedia ??= new FloatingMediaWindow(Theme);
+            _floatingMedia.UpdateState(Theme, snap);
+        }
+
+        public static void DetachMediaAtCursor(int screenX, int screenY)
+        {
+            if (Theme == null) return;
+            Theme.MediaDetached = true;
+            _floatingMedia ??= new FloatingMediaWindow(Theme);
+            RefreshAll();
+            if (TelemetryService.Current?.Media != null)
+            {
+                _floatingMedia.UpdateState(Theme, TelemetryService.Current);
+                _floatingMedia.BeginDragFromBar(screenX, screenY);
+            }
+            RequestSave();
+            (Primary ?? _bars.FirstOrDefault())?.RefreshSettingsUiIfOpen();
+        }
+
+        public static void DetachMediaAtCenter()
+        {
+            if (Theme == null) return;
+            Theme.MediaDetached = true;
+            Theme.FloatingMediaLeft = double.NaN;
+            Theme.FloatingMediaTop = double.NaN;
+            RefreshAll();
+            RequestSave();
+            (Primary ?? _bars.FirstOrDefault())?.RefreshSettingsUiIfOpen();
+        }
+
+        public static void DockMediaToBar()
+        {
+            if (Theme == null) return;
+            Theme.MediaDetached = false;
+            if (_floatingMedia != null && _floatingMedia.IsVisible) _floatingMedia.Hide();
+            RefreshAll();
+            RequestSave();
+            (Primary ?? _bars.FirstOrDefault())?.RefreshSettingsUiIfOpen();
+        }
+
+        public static void BeginShutdown()
+        {
+            _shuttingDown = true;
+            CloseFloatingMedia();
+        }
+
+        private static void CloseFloatingMedia()
+        {
+            if (_floatingMedia == null) return;
+            try { _floatingMedia.Close(); } catch { }
+            _floatingMedia = null;
+        }
 
         public static void NotifyClosed(MainWindow window)
         {
@@ -426,6 +567,7 @@ namespace CustomTaskbar
             if (_inSync || window.QuietClose) return;
             if (_bars.Count == 0)
             {
+                CloseFloatingMedia();
                 TelemetryService.Stop();
                 try { SystemTaskbar.Restore(); } catch { }
                 if (!_shuttingDown)

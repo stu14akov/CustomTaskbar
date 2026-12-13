@@ -234,7 +234,7 @@ namespace CustomTaskbar
     <Setter Property='Background' Value='{DynamicResource PopCard}'/>
     <Setter Property='BorderBrush' Value='{DynamicResource PopLine}'/>
     <Setter Property='BorderThickness' Value='1'/>
-    <Setter Property='Padding' Value='10,5'/>
+    <Setter Property='Padding' Value='10,3'/>
     <Setter Property='VerticalContentAlignment' Value='Center'/>
     <Setter Property='Template'>
         <Setter.Value>
@@ -392,6 +392,7 @@ namespace CustomTaskbar
             }
 
             if (hwnd == IntPtr.Zero) hwnd = new WindowInteropHelper(win).Handle;
+            Native.ApplyCaptureExclusion(hwnd, t.ExcludeFromCapture);
             if (Math.Abs(Native.GetDpiForWindow(hwnd) / 96.0 - scale) > 0.01)
                 Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, scr.Left, scr.Top, 0, 0, 0x1 /*NOSIZE*/ | Native.SWP_NOACTIVATE);
 
@@ -408,30 +409,70 @@ namespace CustomTaskbar
             int wPx = Math.Clamp((int)Math.Ceiling(dw * scale), 120, Math.Max(120, scr.Width - pad * 2));
             int hPx = Math.Clamp((int)Math.Ceiling(dh * scale), 80, Math.Max(120, scr.Height - pad * 2));
 
-            int desiredX;
-            if (anchorBtnScreen is Rect btn && btn.Width > 0)
+            int minX = scr.Left + pad;
+            int maxX = Math.Max(minX, scr.Right - wPx - pad);
+            int minY = scr.Top + pad;
+            int maxY = Math.Max(minY, scr.Bottom - hPx - pad);
+
+            int barW = barRect.Right - barRect.Left;
+            int barH = barRect.Bottom - barRect.Top;
+            bool vertical = barH > barW;
+            string edge = vertical
+                ? ((barRect.Left + barW / 2 - scr.Left) <= (scr.Right - (barRect.Left + barW / 2)) ? "Left" : "Right")
+                : ((barRect.Top + barH / 2 - scr.Top) <= (scr.Bottom - (barRect.Top + barH / 2)) ? "Top" : "Bottom");
+
+            int x, y;
+            if (vertical)
             {
-                double btnMid = (btn.Left + btn.Right) / 2.0;
-                bool rightHalf = btnMid > scr.Left + scr.Width * 0.55;
-                desiredX = rightHalf
-                    ? (int)Math.Round(btn.Right) - wPx
-                    : (int)Math.Round(btnMid - wPx / 2.0);
+                x = edge == "Left" ? barRect.Right + gap : barRect.Left - wPx - gap;
+                if (edge == "Left" && x > maxX && barRect.Left - wPx - gap >= minX) x = barRect.Left - wPx - gap;
+                else if (edge == "Right" && x < minX && barRect.Right + gap <= maxX) x = barRect.Right + gap;
+                x = Math.Clamp(x, minX, maxX);
+
+                int desiredY;
+                if (anchorBtnScreen is Rect btn && btn.Height > 0)
+                {
+                    double btnMidY = (btn.Top + btn.Bottom) / 2.0;
+                    bool bottomHalf = btnMidY > scr.Top + scr.Height * 0.6;
+                    desiredY = bottomHalf
+                        ? (int)Math.Round(btn.Bottom) - hPx
+                        : (int)Math.Round(btnMidY - hPx / 2.0);
+                }
+                else
+                {
+                    desiredY = barRect.Bottom - hPx - (int)Math.Round(12 * scale);
+                }
+                y = Math.Clamp(desiredY, minY, maxY);
             }
             else
             {
-                desiredX = barRect.Right - wPx - (int)Math.Round(12 * scale);
+                int desiredX;
+                if (anchorBtnScreen is Rect btn && btn.Width > 0)
+                {
+                    double btnMid = (btn.Left + btn.Right) / 2.0;
+                    bool rightHalf = btnMid > scr.Left + scr.Width * 0.55;
+                    desiredX = rightHalf
+                        ? (int)Math.Round(btn.Right) - wPx
+                        : (int)Math.Round(btnMid - wPx / 2.0);
+                }
+                else
+                {
+                    desiredX = barRect.Right - wPx - (int)Math.Round(12 * scale);
+                }
+                x = Math.Clamp(desiredX, minX, maxX);
+
+                if (edge == "Top")
+                {
+                    y = barRect.Bottom + gap;
+                    if (y > maxY && barRect.Top - hPx - gap >= minY) y = barRect.Top - hPx - gap;
+                }
+                else
+                {
+                    y = barRect.Top - hPx - gap;
+                    if (y < minY && barRect.Bottom + gap + hPx <= scr.Bottom - pad) y = barRect.Bottom + gap;
+                }
+                y = Math.Clamp(y, minY, maxY);
             }
-
-            int minX = scr.Left + pad;
-            int maxX = Math.Max(minX, scr.Right - wPx - pad);
-            int x = Math.Clamp(desiredX, minX, maxX);
-
-            int minY = scr.Top + pad;
-            int maxY = Math.Max(minY, scr.Bottom - hPx - pad);
-            int y = barRect.Top - hPx - gap;
-            if (y < minY && barRect.Bottom + gap + hPx <= scr.Bottom - pad)
-                y = barRect.Bottom + gap;
-            y = Math.Clamp(y, minY, maxY);
 
             for (int pass = 0; pass < 2; pass++)
                 Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, x, y, 0, 0, 0x1 /*NOSIZE*/ | Native.SWP_SHOWWINDOW);
@@ -454,7 +495,7 @@ namespace CustomTaskbar
         private readonly TextBlock _monthTitle = new() { FontWeight = FontWeights.SemiBold, FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
         private readonly UniformGrid _daysGrid = new() { Columns = 7, Rows = 6 };
         private readonly StackPanel _eventsPanel = new();
-        private readonly TextBox _newEventBox = new() { Height = 32, FontSize = 12.5 };
+        private readonly TextBox _newEventBox = new() { MinHeight = 34, FontSize = 12.5 };
         private readonly StackPanel _weatherBox = new();
         private readonly Border _rootCard = new() { Padding = new Thickness(16) };
         private Brush _fg, _fg2, _card, _hover, _accent, _onAccent, _line;
@@ -569,7 +610,7 @@ namespace CustomTaskbar
             addRow.Children.Add(addBtn);
             _newEventBox.Style = PopupUi.TextBoxStyle;
             _newEventBox.Margin = new Thickness(0, 0, 6, 0);
-            _newEventBox.ToolTip = "Введите напоминание и нажмите Enter";
+            _newEventBox.ToolTip = "Напр.: 15:30 Созвон (или просто текст события) и Enter";
             _newEventBox.KeyDown += (_, e) => { if (e.Key == Key.Enter) AddEventFromBox(); };
             addRow.Children.Add(_newEventBox);
             stack.Children.Add(addRow);
@@ -612,12 +653,24 @@ namespace CustomTaskbar
 
         private void AddEventFromBox()
         {
-            string title = _newEventBox.Text?.Trim();
-            if (string.IsNullOrEmpty(title)) return;
+            string raw = _newEventBox.Text?.Trim();
+            if (string.IsNullOrEmpty(raw)) return;
+            string time = DateTime.Now.ToString("HH:mm");
+            string title = raw;
+            var m = System.Text.RegularExpressions.Regex.Match(raw, @"^(\d{1,2}[:.]\d{2})\s+(.+)$");
+            if (m.Success)
+            {
+                string cand = m.Groups[1].Value.Replace('.', ':');
+                if (TimeSpan.TryParseExact(cand, @"h\:mm", CultureInfo.InvariantCulture, out var ts))
+                {
+                    time = ts.ToString(@"hh\:mm");
+                    title = m.Groups[2].Value.Trim();
+                }
+            }
             _events.Add(new CalendarEvent
             {
                 Date = _selected.ToString("yyyy-MM-dd"),
-                Time = DateTime.Now.ToString("HH:mm"),
+                Time = time,
                 Title = title
             });
             WeatherCalendarService.SaveEvents(_events);
@@ -799,6 +852,7 @@ namespace CustomTaskbar
         private readonly Slider _brightSlider = new() { Minimum = 0, Maximum = 100 };
         private readonly TextBlock _brightPct = new() { Width = 38, FontSize = 12, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
         private readonly UniformGrid _tilesGrid = new() { Columns = 2, Margin = new Thickness(-3, 0, -3, 0) };
+        private readonly ContentControl _captureTileHost = new();
         private Brush _fg, _fg2, _card, _hover, _accent, _onAccent, _line;
         private bool _updating;
         private bool _masterMuted;
@@ -978,6 +1032,7 @@ namespace CustomTaskbar
 
             // Quick toggle tiles
             stack.Children.Add(_tilesGrid);
+            stack.Children.Add(_captureTileHost);
 
             _rootCard.Child = stack;
             Content = _rootCard;
@@ -1130,6 +1185,23 @@ namespace CustomTaskbar
                 else await RefreshTileStatesAsync(++_requestId);
             }));
             _tilesGrid.Children.Add(BuildVpnTile());
+
+            bool excl = _theme.ExcludeFromCapture;
+            _captureTileHost.Content = MakeTile(
+                excl ? "\xED1A" : "\xE890",
+                "Скрыть от записи",
+                excl ? "Невидима в OBS, Discord и скриншотах" : "Видна при захвате экрана",
+                excl,
+                () =>
+                {
+                    _theme.ExcludeFromCapture = !_theme.ExcludeFromCapture;
+                    Native.ApplyCaptureExclusion(_hwnd, _theme.ExcludeFromCapture);
+                    RenderTiles();
+                    _owner?.ApplySettings();
+                    _owner?.RefreshSettingsUiIfOpen();
+                },
+                height: 46,
+                margin: new Thickness(0, 3, 0, 0));
         }
 
         private FrameworkElement BuildVpnTile()
@@ -1339,7 +1411,8 @@ namespace CustomTaskbar
             }
         }
 
-        private Button MakeTile(string glyph, string title, string status, bool active, Action onClick)
+        private Button MakeTile(string glyph, string title, string status, bool active, Action onClick,
+            double height = 52, Thickness? margin = null)
         {
             Brush textBrush = active ? _onAccent : _fg;
             Brush subBrush = active ? _onAccent : _fg2;
@@ -1372,9 +1445,9 @@ namespace CustomTaskbar
             {
                 Style = PopupUi.TileBtnStyle,
                 Content = grid,
-                Height = 52,
+                Height = height,
                 Padding = new Thickness(12, 6, 10, 6),
-                Margin = new Thickness(3),
+                Margin = margin ?? new Thickness(3),
                 Background = active ? _accent : _card,
                 BorderBrush = active ? _accent : _line
             };

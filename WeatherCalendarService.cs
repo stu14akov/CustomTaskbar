@@ -149,13 +149,28 @@ namespace CustomTaskbar
 
         private static string EventsFile => Path.Combine(Theme.Folder, "events.json");
         private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
+        private static List<CalendarEvent> _cachedEvents;
+        private static long _cachedEventsTicks = -1;
+        public static event Action EventsUpdated;
 
         public static List<CalendarEvent> LoadEvents()
         {
             try
             {
-                if (!File.Exists(EventsFile)) return new List<CalendarEvent>();
-                return JsonSerializer.Deserialize<List<CalendarEvent>>(File.ReadAllText(EventsFile), JsonOpts) ?? new List<CalendarEvent>();
+                if (!File.Exists(EventsFile))
+                {
+                    _cachedEvents = new List<CalendarEvent>();
+                    _cachedEventsTicks = 0;
+                    return new List<CalendarEvent>();
+                }
+                long ticks = File.GetLastWriteTimeUtc(EventsFile).Ticks;
+                if (_cachedEvents != null && ticks == _cachedEventsTicks)
+                    return _cachedEvents.Select(e => new CalendarEvent { Id = e.Id, Date = e.Date, Time = e.Time, Title = e.Title }).ToList();
+
+                var parsed = JsonSerializer.Deserialize<List<CalendarEvent>>(File.ReadAllText(EventsFile), JsonOpts) ?? new List<CalendarEvent>();
+                _cachedEvents = parsed;
+                _cachedEventsTicks = ticks;
+                return parsed.Select(e => new CalendarEvent { Id = e.Id, Date = e.Date, Time = e.Time, Title = e.Title }).ToList();
             }
             catch { return new List<CalendarEvent>(); }
         }
@@ -165,9 +180,80 @@ namespace CustomTaskbar
             try
             {
                 Directory.CreateDirectory(Theme.Folder);
-                File.WriteAllText(EventsFile, JsonSerializer.Serialize(events ?? new List<CalendarEvent>(), JsonOpts));
+                var list = events ?? new List<CalendarEvent>();
+                File.WriteAllText(EventsFile, JsonSerializer.Serialize(list, JsonOpts));
+                _cachedEvents = list.Select(e => new CalendarEvent { Id = e.Id, Date = e.Date, Time = e.Time, Title = e.Title }).ToList();
+                _cachedEventsTicks = File.GetLastWriteTimeUtc(EventsFile).Ticks;
+                EventsUpdated?.Invoke();
             }
             catch { }
         }
+
+        /// <summary>Возвращает ближайшее предстоящее (или идущее последние 15 минут) событие для виджета на панели.</summary>
+        public static (bool hasEvent, string dayTag, string title, string timeLabel, string tooltip) GetNextEventSummary()
+        {
+            var now = DateTime.Now;
+            var list = LoadEvents();
+            CalendarEvent bestEv = null;
+            DateTime bestAt = DateTime.MaxValue;
+
+            foreach (var ev in list)
+            {
+                if (ev == null || string.IsNullOrWhiteSpace(ev.Date) || string.IsNullOrWhiteSpace(ev.Title)) continue;
+                if (!DateTime.TryParseExact(ev.Date, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None, out var d))
+                    continue;
+
+                TimeSpan tod = new TimeSpan(9, 0, 0);
+                if (!string.IsNullOrWhiteSpace(ev.Time) && TimeSpan.TryParseExact(ev.Time.Trim(), @"h\:mm",
+                    System.Globalization.CultureInfo.InvariantCulture, out var parsedT))
+                    tod = parsedT;
+                else if (!string.IsNullOrWhiteSpace(ev.Time) && TimeSpan.TryParse(ev.Time.Trim(), out var parsedAny))
+                    tod = parsedAny;
+
+                DateTime at = d.Date + tod;
+                if (at < now.AddMinutes(-15) || at > now.AddDays(14)) continue;
+                if (at < bestAt)
+                {
+                    bestAt = at;
+                    bestEv = ev;
+                }
+            }
+
+            if (bestEv == null)
+            {
+                string todayTag = $"{ShortDayName(now.DayOfWeek)} {now.Day}";
+                return (false, todayTag, "Нет событий", "Клик: добавить", "Календарь событий · Нажмите, чтобы добавить (напр.: 15:30 Созвон)");
+            }
+
+            string dayTag = $"{ShortDayName(bestAt.DayOfWeek)} {bestAt.Day}";
+            string timeText = string.IsNullOrWhiteSpace(bestEv.Time) ? bestAt.ToString("HH:mm") : bestEv.Time.Trim();
+            TimeSpan left = bestAt - now;
+            string countdown;
+            if (left.TotalMinutes <= 0)
+                countdown = $"Сейчас · {timeText}";
+            else if (left.TotalMinutes < 60)
+                countdown = $"{timeText} · через {Math.Max(1, (int)Math.Ceiling(left.TotalMinutes))}м";
+            else if (bestAt.Date == now.Date)
+                countdown = $"{timeText} · через {(int)left.TotalHours}ч {left.Minutes}м";
+            else if (bestAt.Date == now.Date.AddDays(1))
+                countdown = $"Завтра {timeText}";
+            else
+                countdown = $"{bestAt:dd.MM} {timeText}";
+
+            string tip = $"{bestEv.Title}\n{bestAt:dddd, d MMMM} в {timeText}\nКлик — открыть календарь событий";
+            return (true, dayTag, bestEv.Title.Trim(), countdown, tip);
+        }
+
+        private static string ShortDayName(DayOfWeek dw) => dw switch
+        {
+            DayOfWeek.Monday => "ПН",
+            DayOfWeek.Tuesday => "ВТ",
+            DayOfWeek.Wednesday => "СР",
+            DayOfWeek.Thursday => "ЧТ",
+            DayOfWeek.Friday => "ПТ",
+            DayOfWeek.Saturday => "СБ",
+            _ => "ВС"
+        };
     }
 }

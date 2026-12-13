@@ -812,5 +812,24 @@ namespace CustomTaskbar
             catch { return Array.Empty<string>(); }
             finally { DragFinish(hDrop); }
         }
+
+        // ----- display affinity (exclude from capture / screenshots / streams) -----
+        public const uint WDA_NONE = 0x00000000;
+        public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+
+        /// <summary>Скрывает или возвращает окно текущего процесса при захвате экрана (OBS, Discord, скриншоты).</summary>
+        public static void ApplyCaptureExclusion(IntPtr hwnd, bool exclude)
+        {
+            if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return;
+            if (!SetWindowDisplayAffinity(hwnd, exclude ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE))
+                App.Log("SetWindowDisplayAffinity failed: " + Marshal.GetLastWin32Error());
+        }
+
+        public static void ApplyVisualCaptureExclusion(System.Windows.Media.Visual visual, bool exclude)
+        {
+            if (visual != null && System.Windows.PresentationSource.FromVisual(visual) is System.Windows.Interop.HwndSource src)
+                ApplyCaptureExclusion(src.Handle, exclude);
+        }
     }
 }

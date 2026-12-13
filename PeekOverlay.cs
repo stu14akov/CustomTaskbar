@@ -46,6 +46,7 @@ namespace CustomTaskbar
             var all = System.Windows.Forms.SystemInformation.VirtualScreen;
             int sw = all.Width, sh = all.Height;
             if (!IsVisible) Show();
+            Native.ApplyCaptureExclusion(_hwnd, TaskbarHost.Theme?.ExcludeFromCapture == true);
             for (int pass = 0; pass < 2; pass++) // second pass: WPF may resize on a DPI change
                 Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, all.Left, all.Top, sw, sh, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
 

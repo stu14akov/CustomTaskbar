@@ -19,12 +19,22 @@ namespace CustomTaskbar
         public List<string> Pins { get; set; } = new();
     }
 
+    public class TaskbarFolderGroup
+    {
+        public string Id { get; set; } = Guid.NewGuid().ToString("N");
+        public string Name { get; set; } = "Папка";
+        public string Glyph { get; set; } = "\xE8B7";
+        public string FolderPath { get; set; } = "";
+        public List<string> Items { get; set; } = new();
+    }
+
     public class MonitorConfig
     {
         public int? Height { get; set; }
         public int? FloatingMargin { get; set; }
         public int? CornerRadius { get; set; }
         public bool? AutoHide { get; set; }
+        public string Position { get; set; }
         public bool? ShowTray { get; set; }
         public bool? ShowWidgets { get; set; }
         public string AppsMode { get; set; }
@@ -47,6 +57,8 @@ namespace CustomTaskbar
         public double ImageDim { get; set; } = 0.25;
 
         public double Height { get; set; } = 48;
+        /// <summary>Screen edge: Bottom, Top, Left, Right.</summary>
+        public string Position { get; set; } = "Bottom";
         public double FloatingMargin { get; set; } = 0;
         public double CornerRadius { get; set; } = 0;
         public string BorderColor { get; set; } = "#22FFFFFF";
@@ -80,11 +92,13 @@ namespace CustomTaskbar
         public Dictionary<string, MonitorConfig> MonitorConfigs { get; set; } = new();
 
         // ---------- Layout Zones (Drag & Drop editor) ----------
-        public List<string> ZoneLeft { get; set; } = new() { "Apps" };
+        public List<string> ZoneLeft { get; set; } = new() { "Apps", "Folders" };
         public List<string> ZoneCenter { get; set; } = new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Plugins" };
         public List<string> ZoneRight { get; set; } = new() { "Tray", "Quick", "Clock" };
 
         // ---------- Elements ----------
+        public bool ShowFolderPills { get; set; } = true;
+        public List<TaskbarFolderGroup> TaskbarFolders { get; set; } = new();
         public bool ShowWidgets { get; set; } = false;
         public bool ShowSearch { get; set; } = true;
         public bool ShowTaskView { get; set; } = true;
@@ -125,6 +139,7 @@ namespace CustomTaskbar
         public bool WheelSwitchWindows { get; set; } = false;
         public bool HideOnFullscreen { get; set; } = true;
         public bool AutoHide { get; set; } = false;
+        public bool ExcludeFromCapture { get; set; } = false;
         public bool ShowEndTask { get; set; } = false;
         public bool DragReorder { get; set; } = true;
         /// <summary>Copy the button order from the Windows taskbar every start (off after you drag icons yourself).</summary>
@@ -132,6 +147,7 @@ namespace CustomTaskbar
         public bool AutoStart { get; set; } = false;
         public bool AlwaysRunAsAdmin { get; set; } = true;
         public bool AutoUpdate { get; set; } = true;
+        public string InsiderKey { get; set; } = "";
 
         // ---------- Start & search ----------
         /// <summary>Our own Start menu instead of Windows' (button, corner and Win key).</summary>
@@ -140,6 +156,12 @@ namespace CustomTaskbar
         public bool CustomSearch { get; set; } = true;
         /// <summary>The Win key opens our Start (Win+… shortcuts keep working).</summary>
         public bool WinKeyOpensStart { get; set; } = true;
+        /// <summary>Pressing Win a second time while our Start is open opens the Windows Start menu.</summary>
+        public bool SecondWinOpensWindowsStart { get; set; } = true;
+        public string CustomStartImagePath { get; set; } = "";
+        public int StartButtonWidth { get; set; } = 0;
+        /// <summary>Auto, Cover, Contain.</summary>
+        public string CustomStartImageStretch { get; set; } = "Auto";
         public bool StartShowRecommended { get; set; } = true;
         public int StartColumns { get; set; } = 8;
         public int StartRows { get; set; } = 2;
@@ -177,25 +199,42 @@ namespace CustomTaskbar
             MultiMonitorAppsMode = from.MultiMonitorAppsMode;
             AlwaysRunAsAdmin = from.AlwaysRunAsAdmin;
             AutoUpdate = from.AutoUpdate;
+            InsiderKey = from.InsiderKey ?? "";
             MonitorConfigs = from.MonitorConfigs ?? new();
-            ZoneLeft = from.ZoneLeft ?? new() { "Apps" };
+            ZoneLeft = from.ZoneLeft ?? new() { "Apps", "Folders" };
             ZoneCenter = from.ZoneCenter ?? new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Plugins" };
             ZoneRight = from.ZoneRight ?? new() { "Tray", "Quick", "Clock" };
+            ShowFolderPills = from.ShowFolderPills;
+            TaskbarFolders = from.TaskbarFolders ?? new();
             Workspaces = from.Workspaces ?? new();
             ActiveWorkspace = from.ActiveWorkspace ?? "Default";
             StartPinnedFolders = from.StartPinnedFolders ?? new();
             SelectedVpnPath = from.SelectedVpnPath ?? "";
             CustomVpnApps = from.CustomVpnApps ?? new();
+            ExcludeFromCapture = from.ExcludeFromCapture;
+            MediaDetached = from.MediaDetached;
+            FloatingMediaLeft = from.FloatingMediaLeft;
+            FloatingMediaTop = from.FloatingMediaTop;
+            FloatingMediaTopmost = from.FloatingMediaTopmost;
+            CustomStartImagePath = from.CustomStartImagePath ?? "";
+            StartButtonWidth = from.StartButtonWidth;
+            CustomStartImageStretch = from.CustomStartImageStretch ?? "Auto";
         }
 
         // ---------- Widgets ----------
         public bool WidgetMedia { get; set; } = false;
+        public bool MediaAdaptiveColor { get; set; } = true;
+        public bool MediaDetached { get; set; } = false;
+        public double FloatingMediaLeft { get; set; } = double.NaN;
+        public double FloatingMediaTop { get; set; } = double.NaN;
+        public bool FloatingMediaTopmost { get; set; } = true;
         public bool WidgetStats { get; set; } = false;
         public bool WidgetNetSpeed { get; set; } = false;
         public bool WidgetWeather { get; set; } = true;
         public string WeatherCity { get; set; } = "";
         public bool WidgetPomodoro { get; set; } = false;
         public bool WidgetWorkspace { get; set; } = false;
+        public bool WidgetNextEvent { get; set; } = false;
 
         // ---------- Data ----------
         /// <summary>Button names in display order (copied from Windows, then changed by dragging).</summary>
@@ -350,6 +389,7 @@ namespace CustomTaskbar
             ImageStretch = d.ImageStretch;
             ImageDim = d.ImageDim;
             Height = d.Height;
+            Position = d.Position;
             FloatingMargin = d.FloatingMargin;
             CornerRadius = d.CornerRadius;
             BorderColor = d.BorderColor;
@@ -404,6 +444,7 @@ namespace CustomTaskbar
             ResetAppearance();
 
             // Elements
+            ShowFolderPills = d.ShowFolderPills;
             ShowWidgets = d.ShowWidgets;
             ShowSearch = d.ShowSearch;
             ShowTaskView = d.ShowTaskView;
@@ -428,6 +469,7 @@ namespace CustomTaskbar
             WheelSwitchWindows = d.WheelSwitchWindows;
             HideOnFullscreen = d.HideOnFullscreen;
             AutoHide = d.AutoHide;
+            ExcludeFromCapture = d.ExcludeFromCapture;
             ShowEndTask = d.ShowEndTask;
             ShowOnAllDisplays = d.ShowOnAllDisplays;
             MultiMonitorAppsMode = d.MultiMonitorAppsMode;
@@ -441,6 +483,10 @@ namespace CustomTaskbar
             CustomStart = d.CustomStart;
             CustomSearch = d.CustomSearch;
             WinKeyOpensStart = d.WinKeyOpensStart;
+            SecondWinOpensWindowsStart = d.SecondWinOpensWindowsStart;
+            CustomStartImagePath = d.CustomStartImagePath;
+            StartButtonWidth = d.StartButtonWidth;
+            CustomStartImageStretch = d.CustomStartImageStretch;
             StartShowRecommended = d.StartShowRecommended;
             StartColumns = d.StartColumns;
             StartRows = d.StartRows;
@@ -451,8 +497,14 @@ namespace CustomTaskbar
 
             // Widgets
             WidgetMedia = d.WidgetMedia;
+            MediaAdaptiveColor = d.MediaAdaptiveColor;
+            MediaDetached = d.MediaDetached;
+            FloatingMediaLeft = d.FloatingMediaLeft;
+            FloatingMediaTop = d.FloatingMediaTop;
+            FloatingMediaTopmost = d.FloatingMediaTopmost;
             WidgetStats = d.WidgetStats;
             WidgetNetSpeed = d.WidgetNetSpeed;
+            WidgetNextEvent = d.WidgetNextEvent;
         }
     }
 }

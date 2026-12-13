@@ -158,24 +158,37 @@ namespace CustomTaskbar
             bool glass = !neutral && tint != null && brush == null; // acrylic-style setting
             OverflowBorder.Margin = new Thickness(glass ? 0 : 12);
             if (glass) { OverflowBorder.Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)); OverflowBorder.Effect = null; }
+            string edge = EffectiveEdge();
+            OverflowPopup.Placement = edge switch
+            {
+                "Top" => System.Windows.Controls.Primitives.PlacementMode.Bottom,
+                "Left" => System.Windows.Controls.Primitives.PlacementMode.Right,
+                "Right" => System.Windows.Controls.Primitives.PlacementMode.Left,
+                _ => System.Windows.Controls.Primitives.PlacementMode.Top
+            };
+            OverflowPopup.HorizontalOffset = edge == "Left" ? 4 : edge == "Right" ? -4 : 0;
+            OverflowPopup.VerticalOffset = edge == "Top" ? 4 : edge == "Bottom" ? -4 : 0;
             OverflowPopup.IsOpen = true;
             _overflowWatcher ??= new Native.OutsideClickWatcher(
                 Dispatcher,
                 IsPointInsideOverflowOrChevron,
                 (_, _) => { if (OverflowPopup.IsOpen) OverflowPopup.IsOpen = false; });
             _overflowWatcher.Start();
-            if (glass)
-                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
+            {
+                if (System.Windows.PresentationSource.FromVisual(OverflowBorder) is System.Windows.Interop.HwndSource src)
                 {
-                    // blur behind the popup itself, clipped to its rounded shape
-                    if (System.Windows.PresentationSource.FromVisual(OverflowBorder) is System.Windows.Interop.HwndSource src)
+                    Native.ApplyCaptureExclusion(src.Handle, _theme.ExcludeFromCapture);
+                    if (glass)
                     {
+                        // blur behind the popup itself, clipped to its rounded shape
                         Backdrop.SetAcrylic(src.Handle, tint);
                         double s = Native.GetDpiForWindow(src.Handle) / 96.0; if (s <= 0) s = 1;
                         Backdrop.RoundRegion(src.Handle, (int)(OverflowBorder.ActualWidth * s), (int)(OverflowBorder.ActualHeight * s),
                             (int)(OverflowBorder.CornerRadius.TopLeft * s));
                     }
-                });
+                }
+            });
             RotateChevron(true);
         }
 

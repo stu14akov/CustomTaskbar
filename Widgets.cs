@@ -25,6 +25,8 @@ namespace CustomTaskbar
         public string MediaAppLabel { get; init; }
         public int MediaCount { get; init; }
         public string MediaIndexText { get; init; }
+        public string MediaThumbBase64 { get; init; }
+        public string MediaCoverColor { get; init; }
         public int UnreadNotifications { get; init; }
         public bool DndActive { get; init; }
         public string WeatherShort { get; init; }
@@ -187,7 +189,7 @@ namespace CustomTaskbar
                     var w = WeatherCalendarService.CurrentWeather;
                     string wShort = w != null ? $"{w.Icon} {w.Temp}" : prev.WeatherShort;
 
-                    var mediaState = _wantMedia ? _media.CurrentDisplay : (media: null, appLabel: "", count: 0, indexText: "");
+                    var mediaState = _wantMedia ? _media.CurrentDisplay : (media: null, appLabel: "", count: 0, indexText: "", thumbBase64: "", coverColor: "");
 
                     _current = new TelemetrySnapshot
                     {
@@ -204,6 +206,8 @@ namespace CustomTaskbar
                         MediaAppLabel = mediaState.appLabel,
                         MediaCount = mediaState.count,
                         MediaIndexText = mediaState.indexText,
+                        MediaThumbBase64 = mediaState.thumbBase64,
+                        MediaCoverColor = mediaState.coverColor,
                         UnreadNotifications = notifCount,
                         DndActive = dnd,
                         WeatherShort = wShort
@@ -235,6 +239,8 @@ namespace CustomTaskbar
                 MediaAppLabel = disp.appLabel,
                 MediaCount = disp.count,
                 MediaIndexText = disp.indexText,
+                MediaThumbBase64 = disp.thumbBase64,
+                MediaCoverColor = disp.coverColor,
                 UnreadNotifications = prev.UnreadNotifications,
                 DndActive = prev.DndActive,
                 WeatherShort = prev.WeatherShort
@@ -350,6 +356,8 @@ namespace CustomTaskbar
         public bool Playing { get; set; }
         public bool IsSmtc { get; init; }
         public bool ViaBridge { get; init; }
+        public string ThumbnailBase64 { get; set; } = "";
+        public string CoverColorHex { get; set; } = "";
     }
 
     /// <summary>Whatever is playing (Spotify, browser, YouTube, онлайн-кинотеатры, Яндекс Музыка, Медиаплеер...) via Windows SMTC (+ unelevated bridge) + multi-device Core Audio fallback.</summary>
@@ -408,16 +416,17 @@ namespace CustomTaskbar
             _bridge = null;
         }
 
-        public ((string title, string artist, bool playing)? media, string appLabel, int count, string indexText) CurrentDisplay
+        public ((string title, string artist, bool playing)? media, string appLabel, int count, string indexText, string thumbBase64, string coverColor) CurrentDisplay
         {
             get
             {
                 lock (_lock)
                 {
                     var cur = _sources.FirstOrDefault(x => x.Key == _curKey);
-                    if (cur == null) return (null, "", 0, "");
+                    if (cur == null) return (null, "", 0, "", "", "");
                     int idx = _sources.IndexOf(cur);
-                    return ((cur.Title, cur.Artist, cur.Playing), cur.AppLabel ?? "", _sources.Count, $"{idx + 1}/{_sources.Count}");
+                    return ((cur.Title, cur.Artist, cur.Playing), cur.AppLabel ?? "", _sources.Count, $"{idx + 1}/{_sources.Count}",
+                        cur.ThumbnailBase64 ?? "", cur.CoverColorHex ?? "");
                 }
             }
         }
@@ -525,7 +534,9 @@ namespace CustomTaskbar
                             ProcessName = id.exeHints.FirstOrDefault() ?? "",
                             Playing = s.Playing,
                             IsSmtc = true,
-                            ViaBridge = viaBridge
+                            ViaBridge = viaBridge,
+                            ThumbnailBase64 = s.ThumbnailBase64 ?? "",
+                            CoverColorHex = s.CoverColorHex ?? ""
                         });
                     }
                 }

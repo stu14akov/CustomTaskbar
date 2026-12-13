@@ -227,7 +227,7 @@ namespace CustomTaskbar
         private readonly DispatcherTimer _peekTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
         private readonly DispatcherTimer _animTimer = new() { Interval = TimeSpan.FromMilliseconds(15) };
         private DateTime _animStart;
-        private int _finalY;
+        private int _finalX, _finalY, _animDirX, _animDirY;
         private IntPtr _peekTarget;
         private bool _peeking, _dark = true;
         private double _lastScale = 1, _cardRadius = 6;
@@ -517,8 +517,8 @@ namespace CustomTaskbar
             _ => (MinW, MaxW)
         };
 
-        /// <summary>Shows previews centred above <paramref name="anchorCenterX"/>, bottom at <paramref name="anchorTop"/> (screen px).</summary>
-        public void ShowFor(TaskItem item, int anchorCenterX, int anchorTop, IReadOnlyList<IntPtr> windowsOverride = null)
+        /// <summary>Shows previews anchored along the given screen edge of the bar.</summary>
+        public void ShowFor(TaskItem item, int anchorCross, int anchorEdge, IReadOnlyList<IntPtr> windowsOverride = null, string barEdge = "Bottom")
         {
             var validWindows = (windowsOverride ?? item.Windows).Where(Native.IsWindow).ToList();
             if (validWindows.Count == 0) { HidePreview(); return; }
@@ -529,16 +529,19 @@ namespace CustomTaskbar
             Item = item;
             _row.Children.Clear();
 
-            var monitor = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(anchorCenterX, anchorTop - 1)).Bounds;
-            double scale = Native.DpiScaleAt(anchorCenterX, anchorTop - 1);
+            bool vertical = barEdge == "Left" || barEdge == "Right";
+            int ptX = vertical ? anchorEdge : anchorCross;
+            int ptY = vertical ? anchorCross : (barEdge == "Top" ? anchorEdge + 1 : anchorEdge - 1);
+            var monitor = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(ptX, ptY)).Bounds;
+            double scale = Native.DpiScaleAt(ptX, ptY);
             if (scale <= 0) scale = 1;
             _lastScale = scale;
 
             // Перемещаем окно на нужный монитор до Show(), чтобы сразу использовался верный DPI и не было скачка.
             if (!wasVisible)
             {
-                Left = (anchorCenterX / scale) - 120;
-                Top = (anchorTop / scale) - 200;
+                Left = (ptX / scale) - 120;
+                Top = (ptY / scale) - 100;
             }
 
             // Сначала регистрируем миниатюры / снимки, чтобы знать ширину каждой карточки.
@@ -582,20 +585,48 @@ namespace CustomTaskbar
 
             SizeToContent = SizeToContent.WidthAndHeight;
             if (!IsVisible) Show();
+            Native.ApplyCaptureExclusion(_hwnd, (_theme?.ExcludeFromCapture) == true);
 
             if (Math.Abs(Native.GetDpiForWindow(_hwnd) / 96.0 - scale) > 0.01)
-                Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, anchorCenterX, anchorTop - (int)(100 * scale), 0, 0, 0x1 /*NOSIZE*/ | Native.SWP_NOACTIVATE);
+                Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, ptX, ptY, 0, 0, 0x1 /*NOSIZE*/ | Native.SWP_NOACTIVATE);
             UpdateLayout();
 
             int w = Math.Max(1, (int)Math.Ceiling(ActualWidth * scale));
             int hgt = Math.Max(1, (int)Math.Ceiling(ActualHeight * scale));
-            int minX = monitor.Left + (int)(8 * scale);
-            int x = Math.Clamp(anchorCenterX - w / 2, minX, Math.Max(minX, monitor.Right - w - (int)(8 * scale)));
-            _finalY = Math.Max(monitor.Top + (int)(4 * scale), anchorTop - hgt - (int)(8 * scale));
+            int gap = (int)(8 * scale);
+            int minX = monitor.Left + gap;
+            int maxX = Math.Max(minX, monitor.Right - w - gap);
+            int minY = monitor.Top + (int)(4 * scale);
+            int maxY = Math.Max(minY, monitor.Bottom - hgt - (int)(4 * scale));
+
+            switch (barEdge)
+            {
+                case "Top":
+                    _finalX = Math.Clamp(anchorCross - w / 2, minX, maxX);
+                    _finalY = Math.Min(maxY, anchorEdge + gap);
+                    _animDirX = 0; _animDirY = -1;
+                    break;
+                case "Left":
+                    _finalX = Math.Min(maxX, anchorEdge + gap);
+                    _finalY = Math.Clamp(anchorCross - hgt / 2, minY, maxY);
+                    _animDirX = -1; _animDirY = 0;
+                    break;
+                case "Right":
+                    _finalX = Math.Max(minX, anchorEdge - w - gap);
+                    _finalY = Math.Clamp(anchorCross - hgt / 2, minY, maxY);
+                    _animDirX = 1; _animDirY = 0;
+                    break;
+                default:
+                    _finalX = Math.Clamp(anchorCross - w / 2, minX, maxX);
+                    _finalY = Math.Max(minY, anchorEdge - hgt - gap);
+                    _animDirX = 0; _animDirY = 1;
+                    break;
+            }
 
             bool animate = Animations && !wasVisible;
-            int startY = animate ? _finalY + (int)(10 * scale) : _finalY;
-            Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, x, startY, w, hgt, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+            int startX = animate ? _finalX + (int)(10 * scale) * _animDirX : _finalX;
+            int startY = animate ? _finalY + (int)(10 * scale) * _animDirY : _finalY;
+            Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, startX, startY, w, hgt, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
             Surface.ApplyOuterClip(_hwnd, _theme, w, hgt);
             byte initAlpha = animate ? (byte)0 : (byte)255;
             _lastThumbOpacity = initAlpha;
@@ -617,9 +648,9 @@ namespace CustomTaskbar
             double scale = Native.GetDpiForWindow(_hwnd) / 96.0;
             if (scale <= 0) scale = _lastScale;
             _lastScale = scale;
-            int y = _finalY + (int)Math.Round((1 - e) * 10 * scale);
-            if (Native.GetWindowRect(_hwnd, out var r))
-                Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, r.Left, y, 0, 0, 0x1 /*NOSIZE*/ | Native.SWP_NOACTIVATE);
+            int dx = (int)Math.Round((1 - e) * 10 * scale * _animDirX);
+            int dy = (int)Math.Round((1 - e) * 10 * scale * _animDirY);
+            Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, _finalX + dx, _finalY + dy, 0, 0, 0x1 /*NOSIZE*/ | Native.SWP_NOACTIVATE);
             _root.Opacity = e;
             _lastThumbOpacity = (byte)(255 * e);
             UpdateThumbs(scale, _lastThumbOpacity);
