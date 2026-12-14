@@ -531,8 +531,8 @@ namespace CustomTaskbar
         {
             if (Theme == null) return;
             Theme.MediaDetached = true;
-            Theme.FloatingMediaLeft = double.NaN;
-            Theme.FloatingMediaTop = double.NaN;
+            Theme.FloatingMediaLeft = null;
+            Theme.FloatingMediaTop = null;
             RefreshAll();
             RequestSave();
             (Primary ?? _bars.FirstOrDefault())?.RefreshSettingsUiIfOpen();

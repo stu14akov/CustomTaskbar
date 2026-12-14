@@ -225,8 +225,8 @@ namespace CustomTaskbar
         public bool WidgetMedia { get; set; } = false;
         public bool MediaAdaptiveColor { get; set; } = true;
         public bool MediaDetached { get; set; } = false;
-        public double FloatingMediaLeft { get; set; } = double.NaN;
-        public double FloatingMediaTop { get; set; } = double.NaN;
+        public double? FloatingMediaLeft { get; set; } = null;
+        public double? FloatingMediaTop { get; set; } = null;
         public bool FloatingMediaTopmost { get; set; } = true;
         public bool WidgetStats { get; set; } = false;
         public bool WidgetNetSpeed { get; set; } = false;
@@ -253,7 +253,8 @@ namespace CustomTaskbar
             PropertyNameCaseInsensitive = true,
             ReadCommentHandling = JsonCommentHandling.Skip,
             AllowTrailingCommas = true,
-            WriteIndented = true
+            WriteIndented = true,
+            NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals
         };
 
         public static Theme Load()
@@ -267,7 +268,7 @@ namespace CustomTaskbar
 
             // First run: copy everything from the Windows taskbar.
             var t = ImportFromSystem();
-            t.Save();
+            try { t.Save(); } catch { }
             return t;
         }
 

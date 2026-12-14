@@ -347,10 +347,11 @@ namespace CustomTaskbar
         private void EnsurePlaced()
         {
             double scale = CurrentDpiScale();
-            if (_theme != null && !double.IsNaN(_theme.FloatingMediaLeft) && !double.IsNaN(_theme.FloatingMediaTop))
+            if (_theme?.FloatingMediaLeft is double fl && _theme.FloatingMediaTop is double ft
+                && !double.IsNaN(fl) && !double.IsNaN(ft))
             {
-                Left = _theme.FloatingMediaLeft;
-                Top = _theme.FloatingMediaTop;
+                Left = fl;
+                Top = ft;
                 ClampInsideVirtualScreen();
                 return;
             }
