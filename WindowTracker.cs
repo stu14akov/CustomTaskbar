@@ -122,7 +122,6 @@ namespace CustomTaskbar
         public event Action OrderChanged;
         /// <summary>Вызывается после каждого обновления списка окон.</summary>
         public event Action Refreshed;
-        private IntPtr _lastCapturedFg;
 
         // ---------- pinned ----------
 
@@ -337,13 +336,6 @@ namespace CustomTaskbar
             }
 
             IntPtr fg = Native.GetForegroundWindow();
-            if (fg != IntPtr.Zero && fg != _self && !Ignored.Contains(fg))
-            {
-                if (_lastCapturedFg != IntPtr.Zero && _lastCapturedFg != fg)
-                    WindowPreviewCache.QueueCapture(_lastCapturedFg, 4000);
-                WindowPreviewCache.QueueCapture(fg, 12000);
-                _lastCapturedFg = fg;
-            }
 
             foreach (var item in _pinned.Concat(_groups.Values))
             {

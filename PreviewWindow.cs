@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -35,6 +36,45 @@ namespace CustomTaskbar
         private static int _workerBusy;
         private static IntPtr _pendingHwnd;
 
+        private static readonly string[] BlockedClasses =
+        {
+            "UnrealWindow", "LaunchUnrealUWindowsClient", "UnityWndClass", "SDL_app",
+            "GLFW30", "Valve001", "RiotWindowClass", "grcWindow", "Frostbite",
+            "CryENGINE", "Direct3DWindowClass", "Respawn001", "EasyAntiCheat", "EOS"
+        };
+
+        private static bool IsSafeForPrintWindow(IntPtr h)
+        {
+            if (h == IntPtr.Zero || !Native.IsWindow(h) || !Native.IsWindowVisible(h)
+                || Native.IsIconic(h) || Native.IsCloaked(h) || Native.IsHungAppWindow(h))
+                return false;
+
+            Native.GetWindowThreadProcessId(h, out uint pid);
+            if (pid == 0 || pid == _selfPid) return false;
+
+            long style = Native.GetWindowLongPtr(h, Native.GWL_STYLE).ToInt64();
+            if ((style & (Native.WS_CAPTION | Native.WS_THICKFRAME)) == 0)
+                return false;
+
+            if (!Native.GetWindowRect(h, out var r)) return false;
+            var mon = System.Windows.Forms.Screen.FromHandle(h).Bounds;
+            if ((r.Right - r.Left) >= mon.Width && (r.Bottom - r.Top) >= mon.Height)
+                return false;
+
+            var sb = new StringBuilder(128);
+            if (Native.GetClassName(h, sb, sb.Capacity) <= 0) return false;
+            string cls = sb.ToString();
+            if (string.IsNullOrWhiteSpace(cls)) return false;
+
+            foreach (var blocked in BlockedClasses)
+            {
+                if (cls.Contains(blocked, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+
+            return true;
+        }
+
         public static bool TryGet(IntPtr h, out BitmapSource img, out int w, out int hgt)
         {
             lock (_cache)
@@ -55,12 +95,8 @@ namespace CustomTaskbar
         /// </summary>
         public static void QueueCapture(IntPtr h, int minAgeMs = 8000)
         {
-            if (h == IntPtr.Zero || !Native.IsWindow(h) || !Native.IsWindowVisible(h)
-                || Native.IsIconic(h) || Native.IsCloaked(h) || Native.IsHungAppWindow(h))
+            if (!IsSafeForPrintWindow(h))
                 return;
-
-            Native.GetWindowThreadProcessId(h, out uint pid);
-            if (pid == 0 || pid == _selfPid) return; // никогда не вызываем PrintWindow на окнах своего процесса!
 
             lock (_cache)
             {
@@ -80,8 +116,7 @@ namespace CustomTaskbar
                     {
                         IntPtr next = System.Threading.Interlocked.Exchange(ref _pendingHwnd, IntPtr.Zero);
                         if (next == IntPtr.Zero) break;
-                        if (Native.IsWindow(next) && Native.IsWindowVisible(next)
-                            && !Native.IsIconic(next) && !Native.IsCloaked(next) && !Native.IsHungAppWindow(next))
+                        if (IsSafeForPrintWindow(next))
                         {
                             CaptureLive(next);
                         }
@@ -95,7 +130,7 @@ namespace CustomTaskbar
                     {
                         // Если окно пришло ровно на границе выхода — подхватываем разово.
                         IntPtr last = System.Threading.Interlocked.Exchange(ref _pendingHwnd, IntPtr.Zero);
-                        try { if (last != IntPtr.Zero) CaptureLive(last); }
+                        try { if (last != IntPtr.Zero && IsSafeForPrintWindow(last)) CaptureLive(last); }
                         finally { System.Threading.Volatile.Write(ref _workerBusy, 0); }
                     }
                 }
@@ -104,10 +139,8 @@ namespace CustomTaskbar
 
         public static BitmapSource CaptureLive(IntPtr h)
         {
-            if (h == IntPtr.Zero || !Native.IsWindow(h) || Native.IsIconic(h) || Native.IsHungAppWindow(h))
+            if (!IsSafeForPrintWindow(h))
                 return null;
-            Native.GetWindowThreadProcessId(h, out uint pid);
-            if (pid == 0 || pid == _selfPid) return null;
             if (!Native.GetWindowRect(h, out var r)) return null;
             int w = r.Right - r.Left, hgt = r.Bottom - r.Top;
             if (w <= 16 || hgt <= 16 || w > 4096 || hgt > 4096) return null;
@@ -122,7 +155,6 @@ namespace CustomTaskbar
                     try
                     {
                         ok = Native.PrintWindow(h, hdc, Native.PW_RENDERFULLCONTENT);
-                        if (!ok) ok = Native.PrintWindow(h, hdc, 0);
                     }
                     finally { g.ReleaseHdc(hdc); }
                 }
