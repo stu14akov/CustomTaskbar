@@ -62,7 +62,9 @@ namespace CustomTaskbar
                         uint mask = (uint)Marshal.ReadInt32(b);
                         uint id = (uint)Marshal.ReadInt32(b, 4);
                         IntPtr hIcon = (IntPtr)(uint)Marshal.ReadInt32(b, 12);
-                        string tip = Marshal.PtrToStringUni(b + 16);
+                        string tip = Marshal.PtrToStringUni(b + 16, 260) ?? "";
+                        int nul = tip.IndexOf('\0');
+                        if (nul >= 0) tip = tip.Substring(0, nul);
                         uint flags = (uint)Marshal.ReadInt32(b, 16 + 520);
 
                         var btn = list.FirstOrDefault(x => x.Id == id);

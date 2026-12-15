@@ -21,20 +21,20 @@ namespace CustomTaskbar
     /// </summary>
     internal sealed class FolderPopoverWindow : Window
     {
-        private static readonly (string glyph, string tip)[] IconChoices =
+        private static readonly (string glyph, string tipKey)[] IconChoices =
         {
-            ("\xE8B7", "Папка"),
-            ("\xE7BE", "Учёба"),
-            ("\xE7FC", "Игры"),
-            ("\xE821", "Работа"),
-            ("\xE943", "Код / Терминал"),
-            ("\xE774", "Сеть / Браузер"),
-            ("\xE8D6", "Музыка"),
-            ("\xE714", "Видео / Медиа"),
-            ("\xE90F", "Инструменты"),
-            ("\xE734", "Избранное"),
-            ("\xE8F1", "Приложения"),
-            ("\xE99A", "ИИ / Умные")
+            ("\xE8B7", "Folder_IconFolder"),
+            ("\xE7BE", "Folder_IconStudy"),
+            ("\xE7FC", "Folder_IconGames"),
+            ("\xE821", "Folder_IconWork"),
+            ("\xE943", "Folder_IconCode"),
+            ("\xE774", "Folder_IconWeb"),
+            ("\xE8D6", "Folder_IconMusic"),
+            ("\xE714", "Folder_IconMedia"),
+            ("\xE90F", "Folder_IconTools"),
+            ("\xE734", "Folder_IconFav"),
+            ("\xE8F1", "Folder_IconApps"),
+            ("\xE99A", "Folder_IconAi")
         };
 
         private static readonly ConcurrentDictionary<string, ImageSource> _iconCache = new(StringComparer.OrdinalIgnoreCase);
@@ -101,14 +101,14 @@ namespace CustomTaskbar
             Owner = owner;
             AllowDrop = true;
 
-            _explorerBtn = MakeHeaderBtn("\xE838", "Открыть папку в Проводнике", () =>
+            _explorerBtn = MakeHeaderBtn("\xE838", Lang.Get("Folder_TipOpenExplorer"), () =>
             {
                 if (_group != null && Directory.Exists(_group.FolderPath))
                     LaunchTarget(_group.FolderPath);
             });
-            _addBtn = MakeHeaderBtn("\xE710", "Добавить программу / файл / папку", () => SwitchView("Add"));
-            _editBtn = MakeHeaderBtn("\xE70F", "Переименовать и настроить пилюлю", () => SwitchView("Edit"));
-            _backBtn = MakeHeaderBtn("\xE72B", "Назад", () => SwitchView("List"));
+            _addBtn = MakeHeaderBtn("\xE710", Lang.Get("Folder_TipAddItem"), () => SwitchView("Add"));
+            _editBtn = MakeHeaderBtn("\xE70F", Lang.Get("Folder_TipEditPill"), () => SwitchView("Edit"));
+            _backBtn = MakeHeaderBtn("\xE72B", Lang.Get("Folder_Back"), () => SwitchView("List"));
             _backBtn.Visibility = Visibility.Collapsed;
 
             BuildUi();
@@ -196,26 +196,26 @@ namespace CustomTaskbar
             _addView.Children.Add(_pickerScroll);
 
             var addFooter = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
-            addFooter.Children.Add(MakePillActionBtn("\xE8E5", "Файл / .exe...", BrowseFileToAdd));
-            addFooter.Children.Add(MakePillActionBtn("\xE8B7", "Папка с диска...", BrowseFolderToAdd));
-            addFooter.Children.Add(MakePillActionBtn("\xE8F1", "Из набора Пуска ▾", ShowImportPresetMenu));
+            addFooter.Children.Add(MakePillActionBtn("\xE8E5", Lang.Get("Folder_AddFile"), BrowseFileToAdd));
+            addFooter.Children.Add(MakePillActionBtn("\xE8B7", Lang.Get("Folder_AddDiskFolder"), BrowseFolderToAdd));
+            addFooter.Children.Add(MakePillActionBtn("\xE8F1", Lang.Get("Folder_AddFromStart"), ShowImportPresetMenu));
             _addView.Children.Add(addFooter);
             main.Children.Add(_addView);
 
             // 3. Inline Edit view
-            var nameLbl = new TextBlock { Text = "Название пилюли", FontSize = 11.5, Margin = new Thickness(0, 0, 0, 4) };
+            var nameLbl = new TextBlock { Text = Lang.Get("Folder_LabelName"), FontSize = 11.5, Margin = new Thickness(0, 0, 0, 4) };
             nameLbl.SetResourceReference(TextBlock.ForegroundProperty, "PopFg2");
             _editView.Children.Add(nameLbl);
             _editNameBox.Style = PopupUi.TextBoxStyle;
             _editNameBox.KeyDown += (_, e) => { if (e.Key == Key.Enter) { SaveEditedGroup(); e.Handled = true; } };
             _editView.Children.Add(_editNameBox);
 
-            var iconLbl = new TextBlock { Text = "Иконка", FontSize = 11.5, Margin = new Thickness(0, 0, 0, 6) };
+            var iconLbl = new TextBlock { Text = Lang.Get("Folder_LabelIcon"), FontSize = 11.5, Margin = new Thickness(0, 0, 0, 6) };
             iconLbl.SetResourceReference(TextBlock.ForegroundProperty, "PopFg2");
             _editView.Children.Add(iconLbl);
             _editView.Children.Add(_editGlyphWrap);
 
-            var folderHdr = new TextBlock { Text = "Привязанная папка на диске (по желанию)", FontSize = 11.5, Margin = new Thickness(0, 2, 0, 4) };
+            var folderHdr = new TextBlock { Text = Lang.Get("Folder_LabelBoundFolder"), FontSize = 11.5, Margin = new Thickness(0, 2, 0, 4) };
             folderHdr.SetResourceReference(TextBlock.ForegroundProperty, "PopFg2");
             _editView.Children.Add(folderHdr);
 
@@ -225,8 +225,8 @@ namespace CustomTaskbar
             folderCard.SetResourceReference(Border.BorderBrushProperty, "PopLine");
             var fDock = new DockPanel();
             var fBtns = new StackPanel { Orientation = Orientation.Horizontal };
-            fBtns.Children.Add(MakePillActionBtn("\xE8B7", "Выбрать", PickAttachedFolder));
-            fBtns.Children.Add(MakePillActionBtn("\xE711", "Убрать", () => { _editSelectedFolder = ""; UpdateAttachedFolderLabel(); }));
+            fBtns.Children.Add(MakePillActionBtn("\xE8B7", Lang.Get("Folder_Pick"), PickAttachedFolder));
+            fBtns.Children.Add(MakePillActionBtn("\xE711", Lang.Get("Folder_Clear"), () => { _editSelectedFolder = ""; UpdateAttachedFolderLabel(); }));
             DockPanel.SetDock(fBtns, Dock.Right);
             fDock.Children.Add(fBtns);
             _editFolderLbl.SetResourceReference(TextBlock.ForegroundProperty, "PopFg");
@@ -235,10 +235,10 @@ namespace CustomTaskbar
             _editView.Children.Add(folderCard);
 
             var editActions = new DockPanel();
-            var delBtn = MakePillActionBtn("\xE74D", "Удалить пилюлю", DeleteCurrentGroup);
+            var delBtn = MakePillActionBtn("\xE74D", Lang.Get("Folder_DeletePill"), DeleteCurrentGroup);
             DockPanel.SetDock(delBtn, Dock.Left);
             editActions.Children.Add(delBtn);
-            var saveBtn = MakePillActionBtn("\xE73E", "Сохранить", SaveEditedGroup, accent: true);
+            var saveBtn = MakePillActionBtn("\xE73E", Lang.Get("Folder_Save"), SaveEditedGroup, accent: true);
             saveBtn.HorizontalAlignment = HorizontalAlignment.Right;
             editActions.Children.Add(saveBtn);
             _editView.Children.Add(editActions);
@@ -338,7 +338,7 @@ namespace CustomTaskbar
             }
             else if (view == "Add")
             {
-                _hdrTitle.Text = "Добавить в «" + (_group?.Name ?? "") + "»";
+                _hdrTitle.Text = Lang.Format("Folder_AddToTitle", _group?.Name ?? "");
                 _hdrCount.Text = "";
                 _explorerBtn.Visibility = Visibility.Collapsed;
                 _searchBox.Text = "";
@@ -347,7 +347,7 @@ namespace CustomTaskbar
             }
             else if (view == "Edit")
             {
-                _hdrTitle.Text = "Настройка пилюли";
+                _hdrTitle.Text = Lang.Get("Folder_EditTitle");
                 _hdrCount.Text = "";
                 _explorerBtn.Visibility = Visibility.Collapsed;
                 RenderEditView();
@@ -362,7 +362,7 @@ namespace CustomTaskbar
         {
             if (_group == null) return;
             _hdrGlyph.Text = string.IsNullOrEmpty(_group.Glyph) ? "\xE8B7" : _group.Glyph;
-            _hdrTitle.Text = _group.Name ?? "Папка";
+            _hdrTitle.Text = _group.Name ?? Lang.Get("Folder_DefaultName");
             bool hasDisk = !string.IsNullOrEmpty(_group.FolderPath) && Directory.Exists(_group.FolderPath);
             _explorerBtn.Visibility = hasDisk ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -419,17 +419,17 @@ namespace CustomTaskbar
                 var emptyBox = new StackPanel { Margin = new Thickness(8, 16, 8, 12), HorizontalAlignment = HorizontalAlignment.Center };
                 emptyBox.Children.Add(new TextBlock
                 {
-                    Text = "Пилюля пока пустая",
+                    Text = Lang.Get("Folder_EmptyTitle"),
                     FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = _fg,
                     HorizontalAlignment = HorizontalAlignment.Center
                 });
                 emptyBox.Children.Add(new TextBlock
                 {
-                    Text = "Добавьте приложения, ярлыки или перетащите сюда файлы",
+                    Text = Lang.Get("Folder_EmptyHint"),
                     FontSize = 11.5, Foreground = _fg2, TextWrapping = TextWrapping.Wrap,
                     TextAlignment = TextAlignment.Center, Margin = new Thickness(0, 4, 0, 12)
                 });
-                var addNow = MakePillActionBtn("\xE710", "Добавить программы", () => SwitchView("Add"), accent: true);
+                var addNow = MakePillActionBtn("\xE710", Lang.Get("Folder_AddAppsBtn"), () => SwitchView("Add"), accent: true);
                 addNow.HorizontalAlignment = HorizontalAlignment.Center;
                 emptyBox.Children.Add(addNow);
                 _listPanel.Children.Add(emptyBox);
@@ -497,17 +497,17 @@ namespace CustomTaskbar
             cm.Opened += (_, _) => { _keepOpenForMenu = true; Native.ApplyVisualCaptureExclusion(cm, _theme?.ExcludeFromCapture == true); };
             cm.Closed += (_, _) => { _keepOpenForMenu = false; };
 
-            var openMi = new MenuItem { Header = "Открыть" };
+            var openMi = new MenuItem { Header = Lang.Get("Folder_MenuOpen") };
             openMi.Click += (_, _) => { Hide(); _owner?.NotifyFolderPopupVisibilityChanged(); LaunchTarget(target); };
             cm.Items.Add(openMi);
 
             if (!isDir && !target.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) && File.Exists(target))
             {
-                var admMi = new MenuItem { Header = "Запуск от имени администратора" };
+                var admMi = new MenuItem { Header = Lang.Get("Task_RunAdmin") };
                 admMi.Click += (_, _) => { Hide(); _owner?.NotifyFolderPopupVisibilityChanged(); LaunchTarget(target, asAdmin: true); };
                 cm.Items.Add(admMi);
 
-                var expMi = new MenuItem { Header = "Показать в Проводнике" };
+                var expMi = new MenuItem { Header = Lang.Get("Folder_MenuShowExplorer") };
                 expMi.Click += (_, _) =>
                 {
                     Hide();
@@ -523,7 +523,7 @@ namespace CustomTaskbar
                 int idx = _group.Items.IndexOf(target);
                 if (idx > 0)
                 {
-                    var upMi = new MenuItem { Header = "Выше" };
+                    var upMi = new MenuItem { Header = Lang.Get("Folder_MenuMoveUp") };
                     upMi.Click += (_, _) =>
                     {
                         _group.Items.RemoveAt(idx);
@@ -534,7 +534,7 @@ namespace CustomTaskbar
                 }
                 if (idx >= 0 && idx < _group.Items.Count - 1)
                 {
-                    var dnMi = new MenuItem { Header = "Ниже" };
+                    var dnMi = new MenuItem { Header = Lang.Get("Folder_MenuMoveDown") };
                     dnMi.Click += (_, _) =>
                     {
                         _group.Items.RemoveAt(idx);
@@ -543,7 +543,7 @@ namespace CustomTaskbar
                     };
                     cm.Items.Add(dnMi);
                 }
-                var remMi = new MenuItem { Header = "Убрать из пилюли" };
+                var remMi = new MenuItem { Header = Lang.Get("Folder_MenuRemove") };
                 remMi.Click += (_, _) =>
                 {
                     _group.Items.Remove(target);
@@ -642,7 +642,7 @@ namespace CustomTaskbar
         private void RenderGlyphChoices()
         {
             _editGlyphWrap.Children.Clear();
-            foreach (var (glyph, tip) in IconChoices)
+            foreach (var (glyph, tipKey) in IconChoices)
             {
                 bool active = string.Equals(_editSelectedGlyph, glyph, StringComparison.Ordinal);
                 var b = new Button
@@ -651,7 +651,7 @@ namespace CustomTaskbar
                     Width = 34, Height = 32,
                     Margin = new Thickness(0, 0, 4, 4),
                     Padding = new Thickness(0),
-                    ToolTip = tip,
+                    ToolTip = Lang.Get(tipKey),
                     Background = active ? _accent : _card,
                     BorderBrush = active ? _accent : _line,
                     Content = new TextBlock
@@ -673,7 +673,7 @@ namespace CustomTaskbar
         private void UpdateAttachedFolderLabel()
         {
             if (string.IsNullOrWhiteSpace(_editSelectedFolder))
-                _editFolderLbl.Text = "Не выбрана";
+                _editFolderLbl.Text = Lang.Get("Common_NotSelected");
             else
                 _editFolderLbl.Text = Path.GetFileName(_editSelectedFolder.TrimEnd('\\', '/')) is { Length: > 0 } n ? n : _editSelectedFolder;
         }
@@ -706,8 +706,8 @@ namespace CustomTaskbar
             {
                 var dlg = new OpenFileDialog
                 {
-                    Title = "Выберите программу, ярлык или файл",
-                    Filter = "Программы и файлы|*.exe;*.lnk;*.bat;*.cmd;*.url;*|Все файлы|*.*"
+                    Title = Lang.Get("Folder_DlgPickFile"),
+                    Filter = Lang.Get("Folder_DlgFileFilter")
                 };
                 if (dlg.ShowDialog(this) == true && File.Exists(dlg.FileName))
                 {
@@ -732,7 +732,7 @@ namespace CustomTaskbar
             {
                 var dlg = new OpenFolderDialog
                 {
-                    Title = "Выберите папку для пилюли",
+                    Title = Lang.Get("Folder_DlgPickFolder"),
                     InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
                 };
                 if (dlg.ShowDialog(this) == true && Directory.Exists(dlg.FolderName))
@@ -770,7 +770,7 @@ namespace CustomTaskbar
             {
                 var dlg = new OpenFolderDialog
                 {
-                    Title = "Выберите папку на диске",
+                    Title = Lang.Get("Folder_DlgBindFolder"),
                     InitialDirectory = Directory.Exists(_editSelectedFolder)
                         ? _editSelectedFolder
                         : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
@@ -931,7 +931,11 @@ namespace CustomTaskbar
                             if (!_iconCache.TryGetValue(k, out var bmp))
                             {
                                 bmp = ShellApps.GetIcon(job.parsing, job.px);
-                                _iconCache[k] = bmp;
+                                if (bmp != null)
+                                {
+                                    if (_iconCache.Count > 512) _iconCache.Clear();
+                                    _iconCache[k] = bmp;
+                                }
                             }
                             if (bmp != null)
                             {

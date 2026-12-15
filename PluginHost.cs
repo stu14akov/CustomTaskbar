@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
+using System.Runtime.Loader;
 using System.Windows;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -33,6 +34,7 @@ namespace CustomTaskbar
         private static readonly List<Assembly> _assemblies = new();
         private static readonly List<string> _loadedNames = new();
         private static readonly List<string> _errors = new();
+        private static AssemblyLoadContext _alc;
         private static bool _loaded;
 
         public static string PluginsFolder => Path.Combine(AppContext.BaseDirectory, "plugins");
@@ -41,11 +43,23 @@ namespace CustomTaskbar
 
         public static void LoadAll(bool force = false)
         {
+            if (TaskbarHost.Theme?.PluginsEnabled != true)
+            {
+                _assemblies.Clear();
+                _loadedNames.Clear();
+                _errors.Clear();
+                _loaded = false;
+                try { _alc?.Unload(); } catch { }
+                _alc = null;
+                return;
+            }
             if (_loaded && !force) return;
             _loaded = true;
             _assemblies.Clear();
             _loadedNames.Clear();
             _errors.Clear();
+            try { _alc?.Unload(); } catch { }
+            _alc = new AssemblyLoadContext("CustomTaskbarPlugins", isCollectible: true);
 
             try
             {
@@ -54,7 +68,8 @@ namespace CustomTaskbar
                 {
                     try
                     {
-                        var asm = Assembly.LoadFrom(dll);
+                        using var ms = new MemoryStream(File.ReadAllBytes(dll));
+                        var asm = _alc.LoadFromStream(ms);
                         _assemblies.Add(asm);
                         _loadedNames.Add(Path.GetFileName(dll));
                     }
@@ -149,7 +164,7 @@ namespace CustomTaskbar
                     return;
                 }
                 ms.Seek(0, SeekOrigin.Begin);
-                _assemblies.Add(Assembly.Load(ms.ToArray()));
+                _assemblies.Add((_alc ?? AssemblyLoadContext.Default).LoadFromStream(ms));
                 _loadedNames.Add(Path.GetFileName(path));
             }
             catch (Exception ex)
@@ -161,6 +176,7 @@ namespace CustomTaskbar
 
         public static List<(ITaskbarPlugin plugin, FrameworkElement ui)> CreateInstances(PluginContext ctx)
         {
+            if (TaskbarHost.Theme?.PluginsEnabled != true) return new();
             LoadAll();
             var list = new List<(ITaskbarPlugin, FrameworkElement)>();
             foreach (var asm in _assemblies)

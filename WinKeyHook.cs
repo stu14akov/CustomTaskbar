@@ -21,10 +21,11 @@ namespace CustomTaskbar
         [StructLayout(LayoutKind.Sequential)]
         private struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr extra; }
         [DllImport("user32.dll")] private static extern uint SendInput(uint n, INPUT[] inputs, int size);
+        [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
 
         private const int WH_KEYBOARD_LL = 13, WM_KEYDOWN = 0x100, WM_KEYUP = 0x101, WM_SYSKEYDOWN = 0x104, WM_SYSKEYUP = 0x105;
         private const int VK_LWIN = 0x5B, VK_RWIN = 0x5C, VK_MASK = 0xE8; // 0xE8 = unassigned key
-        private const uint LLKHF_INJECTED = 0x10, KEYEVENTF_KEYUP = 0x2;
+        private const uint LLKHF_INJECTED = 0x10, KEYEVENTF_EXTENDEDKEY = 0x1, KEYEVENTF_KEYUP = 0x2;
 
         private static IntPtr _hook;
         private static HookProc _proc; // keep alive
@@ -63,7 +64,10 @@ namespace CustomTaskbar
 
                 if (!injected && (vk == VK_LWIN || vk == VK_RWIN))
                 {
-                    if (down && !_winDown) { _winDown = true; _combo = false; }
+                    if (down)
+                    {
+                        if (!_winDown) { _winDown = true; _combo = false; }
+                    }
                     else if (up && _winDown)
                     {
                         _winDown = false;
@@ -73,7 +77,7 @@ namespace CustomTaskbar
                             // Windows' Start doesn't open, ours does.
                             var inputs = new[]
                             {
-                                Key(VK_MASK, 0), Key(VK_MASK, KEYEVENTF_KEYUP), Key((ushort)vk, KEYEVENTF_KEYUP)
+                                Key(VK_MASK, 0), Key(VK_MASK, KEYEVENTF_KEYUP), Key((ushort)vk, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP)
                             };
                             SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
                             WinPressedAlone?.Invoke();
@@ -81,15 +85,25 @@ namespace CustomTaskbar
                         }
                     }
                 }
-                else if (_winDown && down && vk != VK_MASK)
+                else
                 {
-                    if (NumberShortcutsEnabled && vk >= 0x31 && vk <= 0x39)
+                    if (_winDown && (GetAsyncKeyState(VK_LWIN) & 0x8000) == 0 && (GetAsyncKeyState(VK_RWIN) & 0x8000) == 0)
                     {
-                        _combo = true;
-                        WinNumberPressed?.Invoke(vk - 0x30);
-                        return (IntPtr)1;
+                        _winDown = false;
+                        _combo = false;
                     }
-                    _combo = true; // Win+something: leave to Windows
+                    if (_winDown && down && vk != VK_MASK)
+                    {
+                        if (NumberShortcutsEnabled && vk >= 0x31 && vk <= 0x39)
+                        {
+                            _combo = true;
+                            var mask = new[] { Key(VK_MASK, 0), Key(VK_MASK, KEYEVENTF_KEYUP) };
+                            SendInput((uint)mask.Length, mask, Marshal.SizeOf<INPUT>());
+                            WinNumberPressed?.Invoke(vk - 0x30);
+                            return (IntPtr)1;
+                        }
+                        _combo = true; // Win+something: leave to Windows
+                    }
                 }
             }
             return CallNextHookEx(_hook, code, w, l);

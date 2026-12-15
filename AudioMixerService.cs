@@ -294,7 +294,7 @@ namespace CustomTaskbar
                         vol.GetMasterVolume(out float lvl);
                         vol.GetMute(out bool muted);
                         string name = null;
-                        try { name = Process.GetProcessById((int)pid).ProcessName; } catch { }
+                        try { using var proc = Process.GetProcessById((int)pid); name = proc.ProcessName; } catch { }
                         if (string.IsNullOrWhiteSpace(name))
                             c2.GetDisplayName(out name);
                         if (string.IsNullOrWhiteSpace(name) || name.Contains("@%")) continue;
@@ -562,7 +562,7 @@ namespace CustomTaskbar
                                     ? System.IO.Path.GetFileNameWithoutExtension(exePath)
                                     : null;
                                 if (string.IsNullOrWhiteSpace(name) && pid != 0)
-                                    try { name = Process.GetProcessById((int)pid).ProcessName; } catch { }
+                                    try { using var proc = Process.GetProcessById((int)pid); name = proc.ProcessName; } catch { }
                                 if (string.IsNullOrWhiteSpace(name))
                                     name = ExtractExeNameFromSessionId(sid);
                                 if (string.IsNullOrWhiteSpace(name)) continue;

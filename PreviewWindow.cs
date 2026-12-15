@@ -276,14 +276,14 @@ namespace CustomTaskbar
                 _hwnd = new WindowInteropHelper(this).Handle;
                 long ex = Native.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE).ToInt64();
                 Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, (IntPtr)(ex | Native.WS_EX_TOOLWINDOW));
-                ApplyBackdrop();
             };
             new WindowInteropHelper(this).EnsureHandle();
+            Closed += (_, _) => { _peekTimer.Stop(); _animTimer.Stop(); EndPeek(); ReleaseThumbs(); };
         }
 
         private void ApplyBackdrop()
         {
-            if (_hwnd == IntPtr.Zero) return;
+            if (_hwnd == IntPtr.Zero || !IsVisible) return;
             Surface.ApplyPopupSurface(this, _hwnd, _outerBorder, _theme, ensureReadable: false);
         }
 
@@ -585,7 +585,7 @@ namespace CustomTaskbar
 
             SizeToContent = SizeToContent.WidthAndHeight;
             if (!IsVisible) Show();
-            Native.ApplyCaptureExclusion(_hwnd, (_theme?.ExcludeFromCapture) == true);
+            ApplyBackdrop();
 
             if (Math.Abs(Native.GetDpiForWindow(_hwnd) / 96.0 - scale) > 0.01)
                 Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, ptX, ptY, 0, 0, 0x1 /*NOSIZE*/ | Native.SWP_NOACTIVATE);
@@ -716,6 +716,12 @@ namespace CustomTaskbar
             EndPeek();
             ReleaseThumbs();
             Item = null;
+            if (_hwnd != IntPtr.Zero)
+            {
+                Backdrop.SetAcrylic(_hwnd, null);
+                int none = 1;
+                Native.DwmSetWindowAttribute(_hwnd, 38, ref none, 4);
+            }
             if (IsVisible) Hide();
         }
     }

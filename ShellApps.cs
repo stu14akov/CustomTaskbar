@@ -117,18 +117,22 @@ namespace CustomTaskbar
 
         public static string GetAppId(IntPtr hwnd)
         {
+            IPropertyStore store = null;
             try
             {
                 var iid = typeof(IPropertyStore).GUID;
-                if (SHGetPropertyStoreForWindow(hwnd, ref iid, out var store) != 0 || store == null) return null;
+                if (SHGetPropertyStoreForWindow(hwnd, ref iid, out store) != 0 || store == null) return null;
                 var key = new PROPERTYKEY { fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), pid = 5 };
                 if (store.GetValue(ref key, out var pv) != 0) return null;
                 string id = pv.vt == 31 /*VT_LPWSTR*/ ? Marshal.PtrToStringUni(pv.p) : null;
                 PropVariantClear(ref pv);
-                Marshal.ReleaseComObject(store);
                 return string.IsNullOrWhiteSpace(id) ? null : id;
             }
             catch { return null; }
+            finally
+            {
+                try { if (store != null) Marshal.ReleaseComObject(store); } catch { }
+            }
         }
 
         [ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

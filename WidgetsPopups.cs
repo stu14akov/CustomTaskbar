@@ -493,6 +493,10 @@ namespace CustomTaskbar
         private DateTime _selected = DateTime.Today;
         private List<CalendarEvent> _events;
         private readonly TextBlock _monthTitle = new() { FontWeight = FontWeights.SemiBold, FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
+        private readonly TextBlock _dateLbl = new() { FontSize = 15, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        private TextBlock _notifBtnText;
+        private readonly TextBlock _evHeader = new() { FontWeight = FontWeights.SemiBold, FontSize = 12.5, Margin = new Thickness(2, 0, 0, 6) };
+        private readonly TextBlock[] _wdLabels = new TextBlock[7];
         private readonly UniformGrid _daysGrid = new() { Columns = 7, Rows = 6 };
         private readonly StackPanel _eventsPanel = new();
         private readonly TextBox _newEventBox = new() { MinHeight = 34, FontSize = 12.5 };
@@ -500,6 +504,7 @@ namespace CustomTaskbar
         private readonly Border _rootCard = new() { Padding = new Thickness(16) };
         private Brush _fg, _fg2, _card, _hover, _accent, _onAccent, _line;
 
+        public bool AllowClose { get; set; }
         public DateTime HiddenAt { get; private set; }
 
         public CalendarWeatherWindow(Window owner, Theme theme)
@@ -527,6 +532,21 @@ namespace CustomTaskbar
             };
             Deactivated += (_, _) => { HiddenAt = DateTime.Now; Hide(); };
             PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { HiddenAt = DateTime.Now; Hide(); } };
+            Closing += (_, e) => { if (AllowClose) return; e.Cancel = true; HiddenAt = DateTime.Now; Hide(); };
+        }
+
+        private void ApplyTexts()
+        {
+            if (_notifBtnText != null) _notifBtnText.Text = Lang.Get("Cal_Notifications");
+            _dateLbl.Text = DateTime.Now.ToString("dddd, d MMMM", Lang.Culture);
+            _evHeader.Text = Lang.Get("Cal_EventsHeader");
+            _newEventBox.ToolTip = Lang.Get("Cal_NewEventHint");
+            var abbr = Lang.Culture.DateTimeFormat.AbbreviatedDayNames;
+            for (int i = 0; i < 7; i++)
+            {
+                if (_wdLabels[i] != null)
+                    _wdLabels[i].Text = abbr[(i + 1) % 7];
+            }
         }
 
         public void ApplyLiveTheme(Theme theme)
@@ -534,6 +554,7 @@ namespace CustomTaskbar
             _theme = theme ?? _theme;
             if (!IsVisible) return;
             ApplyColors();
+            ApplyTexts();
             RenderWeather();
             RenderCalendar();
             RenderEvents();
@@ -550,16 +571,11 @@ namespace CustomTaskbar
             var stack = new StackPanel();
 
             var top = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-            var notifBtn = MakeIconTextBtn("\xEA8F", "Уведомления", () => { Hide(); Native.WinKey(0x4E); });
+            var notifBtn = MakeIconTextBtn("\xEA8F", Lang.Get("Cal_Notifications"), () => { Hide(); Native.WinKey(0x4E); }, out _notifBtnText);
             DockPanel.SetDock(notifBtn, Dock.Right);
             top.Children.Add(notifBtn);
-            var dateLbl = new TextBlock
-            {
-                Text = DateTime.Now.ToString("dddd, d MMMM", CultureInfo.CurrentUICulture),
-                FontSize = 15, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center
-            };
-            dateLbl.SetResourceReference(TextBlock.ForegroundProperty, "PopFg");
-            top.Children.Add(dateLbl);
+            _dateLbl.SetResourceReference(TextBlock.ForegroundProperty, "PopFg");
+            top.Children.Add(_dateLbl);
             stack.Children.Add(top);
 
             var wCard = new Border { Padding = new Thickness(12, 10, 12, 10), Margin = new Thickness(0, 0, 0, 12), BorderThickness = new Thickness(1) };
@@ -587,10 +603,11 @@ namespace CustomTaskbar
             calStack.Children.Add(calNav);
 
             var wd = new UniformGrid { Columns = 7, Margin = new Thickness(0, 0, 0, 4) };
-            foreach (var n in new[] { "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс" })
+            for (int i = 0; i < 7; i++)
             {
-                var lbl = new TextBlock { Text = n, HorizontalAlignment = HorizontalAlignment.Center, FontSize = 11 };
+                var lbl = new TextBlock { HorizontalAlignment = HorizontalAlignment.Center, FontSize = 11 };
                 lbl.SetResourceReference(TextBlock.ForegroundProperty, "PopFg2");
+                _wdLabels[i] = lbl;
                 wd.Children.Add(lbl);
             }
             calStack.Children.Add(wd);
@@ -598,9 +615,8 @@ namespace CustomTaskbar
             calCard.Child = calStack;
             stack.Children.Add(calCard);
 
-            var evHeader = new TextBlock { Text = "События и напоминания", FontWeight = FontWeights.SemiBold, FontSize = 12.5, Margin = new Thickness(2, 0, 0, 6) };
-            evHeader.SetResourceReference(TextBlock.ForegroundProperty, "PopFg");
-            stack.Children.Add(evHeader);
+            _evHeader.SetResourceReference(TextBlock.ForegroundProperty, "PopFg");
+            stack.Children.Add(_evHeader);
             stack.Children.Add(new ScrollViewer { MaxHeight = 110, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _eventsPanel });
 
             var addRow = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
@@ -610,11 +626,11 @@ namespace CustomTaskbar
             addRow.Children.Add(addBtn);
             _newEventBox.Style = PopupUi.TextBoxStyle;
             _newEventBox.Margin = new Thickness(0, 0, 6, 0);
-            _newEventBox.ToolTip = "Напр.: 15:30 Созвон (или просто текст события) и Enter";
             _newEventBox.KeyDown += (_, e) => { if (e.Key == Key.Enter) AddEventFromBox(); };
             addRow.Children.Add(_newEventBox);
             stack.Children.Add(addRow);
 
+            ApplyTexts();
             _rootCard.Child = stack;
             Content = _rootCard;
         }
@@ -636,7 +652,7 @@ namespace CustomTaskbar
             return b;
         }
 
-        private Button MakeIconTextBtn(string glyph, string text, Action onClick)
+        private Button MakeIconTextBtn(string glyph, string text, Action onClick, out TextBlock textBlock)
         {
             var sp = new StackPanel { Orientation = Orientation.Horizontal };
             sp.Children.Add(new TextBlock
@@ -645,7 +661,8 @@ namespace CustomTaskbar
                 FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
                 FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0)
             });
-            sp.Children.Add(new TextBlock { Text = text, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+            textBlock = new TextBlock { Text = text, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+            sp.Children.Add(textBlock);
             var b = new Button { Style = PopupUi.FlatBtnStyle, Padding = new Thickness(8, 4, 8, 4), Content = sp };
             b.Click += (_, _) => onClick();
             return b;
@@ -683,6 +700,7 @@ namespace CustomTaskbar
         {
             if (theme != null) _theme = theme;
             ApplyColors();
+            ApplyTexts();
             WeatherCalendarService.RefreshWeatherAsync(_theme.WeatherCity);
             RenderWeather();
             RenderCalendar();
@@ -696,7 +714,7 @@ namespace CustomTaskbar
             var w = WeatherCalendarService.CurrentWeather;
             if (w == null)
             {
-                _weatherBox.Children.Add(new TextBlock { Text = "Загрузка погоды...", Foreground = _fg2, FontSize = 12 });
+                _weatherBox.Children.Add(new TextBlock { Text = Lang.Get("Cal_LoadingWeather"), Foreground = _fg2, FontSize = 12 });
                 return;
             }
 
@@ -712,7 +730,7 @@ namespace CustomTaskbar
             _weatherBox.Children.Add(top);
             _weatherBox.Children.Add(new TextBlock
             {
-                Text = $"{w.Desc} · ощущается {w.FeelsLike} · ветер {w.Wind}",
+                Text = Lang.Format("Cal_WeatherMeta", w.Desc, w.FeelsLike, w.Wind),
                 FontSize = 11.5, Foreground = _fg2, Margin = new Thickness(0, 2, 0, 6)
             });
 
@@ -733,7 +751,7 @@ namespace CustomTaskbar
 
         private void RenderCalendar()
         {
-            _monthTitle.Text = _month.ToString("MMMM yyyy", CultureInfo.CurrentUICulture);
+            _monthTitle.Text = _month.ToString("MMMM yyyy", Lang.Culture);
             _daysGrid.Children.Clear();
 
             int offset = ((int)_month.DayOfWeek + 6) % 7;
@@ -803,7 +821,7 @@ namespace CustomTaskbar
             {
                 _eventsPanel.Children.Add(new TextBlock
                 {
-                    Text = $"Нет событий на {_selected:dd.MM.yyyy}",
+                    Text = Lang.Format("Cal_NoEventsForDate", _selected),
                     Foreground = _fg2, FontSize = 12, Margin = new Thickness(2, 0, 0, 0)
                 });
                 return;
@@ -853,6 +871,12 @@ namespace CustomTaskbar
         private readonly TextBlock _brightPct = new() { Width = 38, FontSize = 12, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
         private readonly UniformGrid _tilesGrid = new() { Columns = 2, Margin = new Thickness(-3, 0, -3, 0) };
         private readonly ContentControl _captureTileHost = new();
+        private Button _soundSettingsBtn;
+        private readonly TextBlock _titleLbl = new() { FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        private readonly TextBlock _outLbl = new() { FontSize = 11.5, Margin = new Thickness(0, 0, 0, 6) };
+        private readonly TextBlock _mixLbl = new() { FontSize = 11.5, Margin = new Thickness(0, 0, 0, 6) };
+        private readonly System.Windows.Threading.DispatcherTimer _brightDebounce = new() { Interval = TimeSpan.FromMilliseconds(90) };
+        private int _pendingBrightPct = -1;
         private Brush _fg, _fg2, _card, _hover, _accent, _onAccent, _line;
         private bool _updating;
         private bool _masterMuted;
@@ -860,6 +884,7 @@ namespace CustomTaskbar
         private int _requestId;
         private VpnStatusInfo _vpnStatus;
 
+        public bool AllowClose { get; set; }
         public DateTime HiddenAt { get; private set; }
 
         public QuickTogglesWindow(MainWindow owner, Theme theme)
@@ -887,6 +912,21 @@ namespace CustomTaskbar
             };
             Deactivated += (_, _) => { if (_keepOpenForMenu) return; HiddenAt = DateTime.Now; Hide(); };
             PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape && !_keepOpenForMenu) { HiddenAt = DateTime.Now; Hide(); } };
+            Closing += (_, e) => { if (AllowClose) return; e.Cancel = true; HiddenAt = DateTime.Now; Hide(); };
+            _brightDebounce.Tick += (_, _) =>
+            {
+                _brightDebounce.Stop();
+                if (_pendingBrightPct >= 0 && _owner != null)
+                    SystemToggles.SetBrightness(new WindowInteropHelper(_owner).Handle, _pendingBrightPct);
+            };
+        }
+
+        private void ApplyTexts()
+        {
+            if (_soundSettingsBtn != null) _soundSettingsBtn.ToolTip = Lang.Get("Quick_WinAudioSettings");
+            _titleLbl.Text = Lang.Get("Quick_Title");
+            _outLbl.Text = Lang.Get("Quick_OutputDevice");
+            _mixLbl.Text = Lang.Get("Quick_AppMixer");
         }
 
         public void ApplyLiveTheme(Theme theme)
@@ -894,6 +934,7 @@ namespace CustomTaskbar
             _theme = theme ?? _theme;
             if (!IsVisible) return;
             ApplyColors();
+            ApplyTexts();
             RefreshAudioSessions();
             _ = RefreshTileStatesAsync(++_requestId);
         }
@@ -921,31 +962,28 @@ namespace CustomTaskbar
 
             // Header
             var topBar = new DockPanel { Margin = new Thickness(2, 0, 0, 10) };
-            var soundSettingsBtn = new Button
+            _soundSettingsBtn = new Button
             {
                 Style = PopupUi.FlatBtnStyle,
                 Width = 28, Height = 28,
-                ToolTip = "Параметры звука Windows",
                 Content = new TextBlock { Text = "\xE713", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 13 }
             };
-            soundSettingsBtn.Click += (_, _) =>
+            _soundSettingsBtn.Click += (_, _) =>
             {
                 Hide();
-                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:sound") { UseShellExecute = true }); } catch { }
+                try { Native.LaunchShellTarget("ms-settings:sound"); } catch { }
             };
-            DockPanel.SetDock(soundSettingsBtn, Dock.Right);
-            topBar.Children.Add(soundSettingsBtn);
-            var titleLbl = new TextBlock { Text = "Быстрые настройки", FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-            titleLbl.SetResourceReference(TextBlock.ForegroundProperty, "PopFg");
-            topBar.Children.Add(titleLbl);
+            DockPanel.SetDock(_soundSettingsBtn, Dock.Right);
+            topBar.Children.Add(_soundSettingsBtn);
+            _titleLbl.SetResourceReference(TextBlock.ForegroundProperty, "PopFg");
+            topBar.Children.Add(_titleLbl);
             stack.Children.Add(topBar);
 
             // Audio output & sliders card
             var audioCard = MakeSectionCard();
             var audioStack = new StackPanel();
-            var outLbl = new TextBlock { Text = "Устройство вывода", FontSize = 11.5, Margin = new Thickness(0, 0, 0, 6) };
-            outLbl.SetResourceReference(TextBlock.ForegroundProperty, "PopFg2");
-            audioStack.Children.Add(outLbl);
+            _outLbl.SetResourceReference(TextBlock.ForegroundProperty, "PopFg2");
+            audioStack.Children.Add(_outLbl);
 
             _audioCombo.Style = PopupUi.ComboStyle;
             _audioCombo.ItemContainerStyle = PopupUi.ComboItemStyle;
@@ -1009,7 +1047,9 @@ namespace CustomTaskbar
                 int v = (int)Math.Round(e.NewValue);
                 _brightPct.Text = $"{v}%";
                 if (_updating) return;
-                SystemToggles.SetBrightness(new WindowInteropHelper(_owner).Handle, v);
+                _pendingBrightPct = v;
+                _brightDebounce.Stop();
+                _brightDebounce.Start();
             };
             brRow.Children.Add(_brightSlider);
             _brightPanel.Children.Add(brRow);
@@ -1023,9 +1063,8 @@ namespace CustomTaskbar
             _mixerCard.SetResourceReference(Border.BackgroundProperty, "PopCard");
             _mixerCard.SetResourceReference(Border.BorderBrushProperty, "PopLine");
             var mixStack = new StackPanel();
-            var mixLbl = new TextBlock { Text = "Микшер приложений", FontSize = 11.5, Margin = new Thickness(0, 0, 0, 6) };
-            mixLbl.SetResourceReference(TextBlock.ForegroundProperty, "PopFg2");
-            mixStack.Children.Add(mixLbl);
+            _mixLbl.SetResourceReference(TextBlock.ForegroundProperty, "PopFg2");
+            mixStack.Children.Add(_mixLbl);
             mixStack.Children.Add(new ScrollViewer { MaxHeight = 156, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _mixerPanel });
             _mixerCard.Child = mixStack;
             stack.Children.Add(_mixerCard);
@@ -1034,6 +1073,7 @@ namespace CustomTaskbar
             stack.Children.Add(_tilesGrid);
             stack.Children.Add(_captureTileHost);
 
+            ApplyTexts();
             _rootCard.Child = stack;
             Content = _rootCard;
         }
@@ -1046,41 +1086,46 @@ namespace CustomTaskbar
 
         public async void ShowAt(Native.RECT barRect, Rect? buttonScreenRect = null, Theme theme = null)
         {
-            if (theme != null) _theme = theme;
-            ApplyColors();
-            _updating = true;
             try
             {
-                _audioCombo.Items.Clear();
-                var devs = AudioMixerService.GetOutputDevices();
-                int sel = 0;
-                for (int i = 0; i < devs.Count; i++)
+                if (theme != null) _theme = theme;
+                ApplyColors();
+                ApplyTexts();
+                _updating = true;
+                try
                 {
-                    _audioCombo.Items.Add(new ComboBoxItem { Content = devs[i].Name, Tag = devs[i].Id });
-                    if (devs[i].IsDefault) sel = i;
+                    _audioCombo.Items.Clear();
+                    var devs = AudioMixerService.GetOutputDevices();
+                    int sel = 0;
+                    for (int i = 0; i < devs.Count; i++)
+                    {
+                        _audioCombo.Items.Add(new ComboBoxItem { Content = devs[i].Name, Tag = devs[i].Id });
+                        if (devs[i].IsDefault) sel = i;
+                    }
+                    if (_audioCombo.Items.Count > 0) _audioCombo.SelectedIndex = sel;
+
+                    var master = Audio.Get();
+                    int vol = master?.volume ?? 50;
+                    _masterMuted = master?.muted ?? false;
+                    _masterSlider.Value = vol;
+                    _masterPct.Text = $"{vol}%";
+                    UpdateMasterGlyph();
+
+                    int? br = SystemToggles.GetBrightness(new WindowInteropHelper(_owner).Handle);
+                    int brVal = br ?? 80;
+                    _brightSlider.Value = brVal;
+                    _brightPct.Text = $"{brVal}%";
                 }
-                if (_audioCombo.Items.Count > 0) _audioCombo.SelectedIndex = sel;
+                finally { _updating = false; }
 
-                var master = Audio.Get();
-                int vol = master?.volume ?? 50;
-                _masterMuted = master?.muted ?? false;
-                _masterSlider.Value = vol;
-                _masterPct.Text = $"{vol}%";
-                UpdateMasterGlyph();
+                RefreshAudioSessions();
+                BuildInitialTiles();
+                PopupUi.PlacePopup(this, _hwnd, _theme, barRect, buttonScreenRect);
 
-                int? br = SystemToggles.GetBrightness(new WindowInteropHelper(_owner).Handle);
-                int brVal = br ?? 80;
-                _brightSlider.Value = brVal;
-                _brightPct.Text = $"{brVal}%";
+                int req = ++_requestId;
+                await RefreshTileStatesAsync(req);
             }
-            finally { _updating = false; }
-
-            RefreshAudioSessions();
-            BuildInitialTiles();
-            PopupUi.PlacePopup(this, _hwnd, _theme, barRect, buttonScreenRect);
-
-            int req = ++_requestId;
-            await RefreshTileStatesAsync(req);
+            catch (Exception ex) { App.Log("QuickToggles.ShowAt: " + ex.Message); }
         }
 
         private void RefreshAudioSessions()
@@ -1089,7 +1134,7 @@ namespace CustomTaskbar
             var sessions = AudioMixerService.GetAppSessions();
             if (sessions.Count == 0)
             {
-                _mixerPanel.Children.Add(new TextBlock { Text = "Нет активных аудиопотоков", Foreground = _fg2, FontSize = 11.5 });
+                _mixerPanel.Children.Add(new TextBlock { Text = Lang.Get("Quick_NoAudioStreams"), Foreground = _fg2, FontSize = 11.5 });
                 return;
             }
             foreach (var s in sessions)
@@ -1146,7 +1191,6 @@ namespace CustomTaskbar
         private void BuildInitialTiles()
         {
             _dndState = SystemToggles.IsDndEnabled();
-            _vpnStatus = VpnService.GetStatus(_theme);
             RenderTiles();
         }
 
@@ -1166,31 +1210,41 @@ namespace CustomTaskbar
         private void RenderTiles()
         {
             _tilesGrid.Children.Clear();
-            _tilesGrid.Children.Add(MakeTile("\xE708", "Не беспокоить", _dndState ? "Включено" : "Откл", _dndState, () =>
+            string onTxt = Lang.Get("Quick_StateOn");
+            string offTxt = Lang.Get("Quick_StateOff");
+            _tilesGrid.Children.Add(MakeTile("\xE708", Lang.Get("Quick_Dnd"), _dndState ? onTxt : offTxt, _dndState, () =>
             {
                 _dndState = !_dndState;
                 SystemToggles.SetDnd(_dndState);
                 RenderTiles();
             }));
-            _tilesGrid.Children.Add(MakeTile("\xE701", "Wi-Fi", _wifiState ? "Включено" : "Откл", _wifiState, async () =>
+            _tilesGrid.Children.Add(MakeTile("\xE701", "Wi-Fi", _wifiState ? onTxt : offTxt, _wifiState, async () =>
             {
-                if (!await SystemToggles.ToggleRadioAsync(RadioKind.WiFi))
-                    try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:network-wifi") { UseShellExecute = true }); } catch { }
-                else await RefreshTileStatesAsync(++_requestId);
+                try
+                {
+                    if (!await SystemToggles.ToggleRadioAsync(RadioKind.WiFi))
+                        try { Native.LaunchShellTarget("ms-settings:network-wifi"); } catch { }
+                    else await RefreshTileStatesAsync(++_requestId);
+                }
+                catch { }
             }));
-            _tilesGrid.Children.Add(MakeTile("\xE702", "Bluetooth", _btState ? "Включено" : "Откл", _btState, async () =>
+            _tilesGrid.Children.Add(MakeTile("\xE702", "Bluetooth", _btState ? onTxt : offTxt, _btState, async () =>
             {
-                if (!await SystemToggles.ToggleRadioAsync(RadioKind.Bluetooth))
-                    try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:bluetooth") { UseShellExecute = true }); } catch { }
-                else await RefreshTileStatesAsync(++_requestId);
+                try
+                {
+                    if (!await SystemToggles.ToggleRadioAsync(RadioKind.Bluetooth))
+                        try { Native.LaunchShellTarget("ms-settings:bluetooth"); } catch { }
+                    else await RefreshTileStatesAsync(++_requestId);
+                }
+                catch { }
             }));
             _tilesGrid.Children.Add(BuildVpnTile());
 
             bool excl = _theme.ExcludeFromCapture;
             _captureTileHost.Content = MakeTile(
                 excl ? "\xED1A" : "\xE890",
-                "Скрыть от записи",
-                excl ? "Невидима в OBS, Discord и скриншотах" : "Видна при захвате экрана",
+                Lang.Get("Quick_HideCapture"),
+                excl ? Lang.Get("Quick_HideCaptureOn") : Lang.Get("Quick_HideCaptureOff"),
                 excl,
                 () =>
                 {
@@ -1211,8 +1265,8 @@ namespace CustomTaskbar
             bool active = st.Connected;
             string title = client != null ? client.Name : "VPN";
             string sub = active
-                ? (st.TunActive ? "Активен · TUN" : (st.ProxyActive ? "Активен · Proxy" : "Активен"))
-                : (client == null ? "Не найден · Выбрать" : (st.ClientRunning ? "Выкл · Открыть" : "Выкл · Запустить"));
+                ? (st.TunActive ? Lang.Get("Quick_VpnTun") : (st.ProxyActive ? Lang.Get("Quick_VpnProxy") : Lang.Get("Quick_VpnActive")))
+                : (client == null ? Lang.Get("Quick_VpnNotFound") : (st.ClientRunning ? Lang.Get("Quick_VpnOffOpen") : Lang.Get("Quick_VpnOffLaunch")));
 
             Brush textBrush = active ? _onAccent : _fg;
             Brush subBrush = active ? _onAccent : _fg2;
@@ -1248,7 +1302,7 @@ namespace CustomTaskbar
                 Padding = new Thickness(12, 6, 6, 6),
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0),
-                ToolTip = "ЛКМ — переключить VPN · ПКМ или ▾ — выбрать клиент / открыть окно"
+                ToolTip = Lang.Get("Quick_VpnTip")
             };
 
             var dropBtn = new Button
@@ -1259,7 +1313,7 @@ namespace CustomTaskbar
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(1, 0, 0, 0),
                 BorderBrush = active ? new SolidColorBrush(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF)) : _line,
-                ToolTip = "Выбрать VPN-клиент / открыть окно",
+                ToolTip = Lang.Get("Quick_VpnMenuTip"),
                 Content = new TextBlock
                 {
                     Text = "\xE70D",
@@ -1290,20 +1344,24 @@ namespace CustomTaskbar
 
             mainBtn.Click += async (_, _) =>
             {
-                if (client == null)
+                try
                 {
-                    BrowseAndSelectVpnExe();
-                    return;
+                    if (client == null)
+                    {
+                        BrowseAndSelectVpnExe();
+                        return;
+                    }
+                    bool openedWindow = await VpnService.ToggleAsync(_theme);
+                    if (openedWindow)
+                    {
+                        HiddenAt = DateTime.Now;
+                        Hide();
+                        return;
+                    }
+                    await Task.Delay(500);
+                    await RefreshTileStatesAsync(++_requestId);
                 }
-                bool openedWindow = await VpnService.ToggleAsync(_theme);
-                if (openedWindow)
-                {
-                    HiddenAt = DateTime.Now;
-                    Hide();
-                    return;
-                }
-                await Task.Delay(500);
-                await RefreshTileStatesAsync(++_requestId);
+                catch { }
             };
 
             Brush partHover = active
@@ -1354,25 +1412,25 @@ namespace CustomTaskbar
 
             if (st.ActiveClient != null)
             {
-                var openMi = new MenuItem { Header = $"Открыть окно {st.ActiveClient.Name}" };
+                var openMi = new MenuItem { Header = Lang.Format("Quick_VpnOpenClient", st.ActiveClient.Name) };
                 var target = st.ActiveClient;
                 openMi.Click += (_, _) => { Hide(); VpnService.OpenClientWindow(target); };
                 menu.Items.Add(openMi);
             }
 
-            var addMi = new MenuItem { Header = "Выбрать .exe вручную..." };
+            var addMi = new MenuItem { Header = Lang.Get("Quick_VpnPickExe") };
             addMi.Click += (_, _) => BrowseAndSelectVpnExe();
             menu.Items.Add(addMi);
 
-            var rescanMi = new MenuItem { Header = "Обновить список VPN" };
-            rescanMi.Click += async (_, _) => await RefreshTileStatesAsync(++_requestId, forceVpnScan: true);
+            var rescanMi = new MenuItem { Header = Lang.Get("Quick_VpnRescan") };
+            rescanMi.Click += async (_, _) => { try { await RefreshTileStatesAsync(++_requestId, forceVpnScan: true); } catch { } };
             menu.Items.Add(rescanMi);
 
-            var winMi = new MenuItem { Header = "Параметры VPN Windows" };
+            var winMi = new MenuItem { Header = Lang.Get("Quick_VpnWinSettings") };
             winMi.Click += (_, _) =>
             {
                 Hide();
-                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:network-vpn") { UseShellExecute = true }); } catch { }
+                try { Native.LaunchShellTarget("ms-settings:network-vpn"); } catch { }
             };
             menu.Items.Add(winMi);
 
@@ -1392,8 +1450,8 @@ namespace CustomTaskbar
             {
                 var dlg = new Microsoft.Win32.OpenFileDialog
                 {
-                    Filter = "Программы (*.exe)|*.exe",
-                    Title = "Выберите установленный VPN-клиент (Happ, v2rayTun и др.)"
+                    Filter = Lang.Get("Quick_VpnExeFilter"),
+                    Title = Lang.Get("Quick_VpnPickTitle")
                 };
                 if (dlg.ShowDialog(this) != true) return;
                 _theme.CustomVpnApps ??= new List<string>();

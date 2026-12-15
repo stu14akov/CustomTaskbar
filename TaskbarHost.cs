@@ -350,6 +350,7 @@ namespace CustomTaskbar
         public static bool ToggleStartPin(string target)
         {
             if (Theme == null || string.IsNullOrWhiteSpace(target)) return false;
+            Theme.StartPinned ??= new();
             int existing = Theme.StartPinned.FindIndex(p => string.Equals(p, target, StringComparison.OrdinalIgnoreCase));
             bool nowPinned;
             if (existing >= 0)
@@ -412,6 +413,8 @@ namespace CustomTaskbar
         public static int ImportMissingTaskbarPins()
         {
             if (Theme == null) return 0;
+            Theme.Pinned ??= new();
+            Theme.Unpinned ??= new();
             int added = 0;
             foreach (var p in PinnedImport.GetSystemPinned())
             {
@@ -557,7 +560,7 @@ namespace CustomTaskbar
         private static void CloseFloatingMedia()
         {
             if (_floatingMedia == null) return;
-            try { _floatingMedia.Close(); } catch { }
+            try { _floatingMedia.AllowClose = true; _floatingMedia.Close(); } catch { }
             _floatingMedia = null;
         }
 

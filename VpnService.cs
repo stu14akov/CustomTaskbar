@@ -121,8 +121,9 @@ namespace CustomTaskbar
                     if (map.ContainsKey(exePath)) return;
                     var known = FindDef(exePath, overrideName);
                     string procStem = Path.GetFileNameWithoutExtension(exePath);
+                    if (string.IsNullOrEmpty(procStem)) return;
                     string name = !string.IsNullOrWhiteSpace(overrideName) ? overrideName
-                        : known?.DisplayName ?? (char.IsLower(procStem[0]) ? char.ToUpper(procStem[0]) + procStem[1..] : procStem);
+                        : known?.DisplayName ?? Capitalize(procStem);
 
                     bool cliToggle = known?.DisplayName is "OpenVPN";
                     map[exePath] = new VpnClientInfo
@@ -260,8 +261,9 @@ namespace CustomTaskbar
                     if (!File.Exists(full)) continue;
                     if (list.Any(c => string.Equals(c.Id, full, StringComparison.OrdinalIgnoreCase))) continue;
                     string stem = Path.GetFileNameWithoutExtension(full);
+                    if (string.IsNullOrEmpty(stem)) continue;
                     var def = FindDef(full, stem);
-                    string name = def?.DisplayName ?? (char.IsLower(stem[0]) ? char.ToUpper(stem[0]) + stem[1..] : stem);
+                    string name = def?.DisplayName ?? Capitalize(stem);
                     list.Insert(0, new VpnClientInfo
                     {
                         Id = full,
@@ -487,7 +489,7 @@ namespace CustomTaskbar
 
             if (client == null)
             {
-                try { Process.Start(new ProcessStartInfo("ms-settings:network-vpn") { UseShellExecute = true }); } catch { }
+                try { Native.LaunchShellTarget("ms-settings:network-vpn"); } catch { }
                 return true;
             }
 
@@ -495,8 +497,9 @@ namespace CustomTaskbar
             if (client.IsRas)
             {
                 string rasName = client.Id["ras:".Length..];
-                string args = st.Connected ? $"\"{rasName}\" /disconnect" : $"\"{rasName}\"";
-                await Task.Run(() => RunHidden("rasdial.exe", args));
+                if (rasName.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0) return false;
+                string[] rasArgs = st.Connected ? new[] { rasName, "/disconnect" } : new[] { rasName };
+                await Task.Run(() => RunHiddenArgs("rasdial.exe", rasArgs));
                 return false;
             }
 
@@ -552,7 +555,7 @@ namespace CustomTaskbar
             if (client == null) return;
             if (client.IsRas)
             {
-                try { Process.Start(new ProcessStartInfo("ms-settings:network-vpn") { UseShellExecute = true }); } catch { }
+                try { Native.LaunchShellTarget("ms-settings:network-vpn"); } catch { }
                 return;
             }
             if (string.IsNullOrEmpty(client.ExePath) || !File.Exists(client.ExePath)) return;
@@ -603,39 +606,44 @@ namespace CustomTaskbar
                         return;
                 }
 
-                Process.Start(new ProcessStartInfo(client.ExePath)
-                {
-                    UseShellExecute = true,
-                    WorkingDirectory = Path.GetDirectoryName(client.ExePath) ?? ""
-                });
+                Native.LaunchShellTarget(client.ExePath);
             }
             catch { }
         }
+
+        private static string Capitalize(string s) =>
+            string.IsNullOrEmpty(s) ? "VPN" : (char.IsLower(s[0]) ? char.ToUpper(s[0]) + s[1..] : s);
 
         private static void StartClientProcess(string exePath, string args, bool minimized)
         {
             if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath)) return;
             try
             {
+                string dir = Path.GetDirectoryName(exePath) ?? "";
+                if (Native.LaunchUnelevated(exePath, args ?? "", dir, minimized ? 7 /*SW_SHOWMINNOACTIVE*/ : 1))
+                    return;
                 Process.Start(new ProcessStartInfo(exePath, args)
                 {
                     UseShellExecute = true,
                     WindowStyle = minimized ? ProcessWindowStyle.Minimized : ProcessWindowStyle.Normal,
-                    WorkingDirectory = Path.GetDirectoryName(exePath) ?? ""
+                    WorkingDirectory = dir
                 });
             }
             catch { }
         }
 
-        private static void RunHidden(string file, string args)
+        private static void RunHiddenArgs(string file, params string[] args)
         {
             try
             {
-                using var p = Process.Start(new ProcessStartInfo(file, args)
+                var psi = new ProcessStartInfo(file)
                 {
                     CreateNoWindow = true,
                     UseShellExecute = false
-                });
+                };
+                if (args != null)
+                    foreach (var a in args) psi.ArgumentList.Add(a);
+                using var p = Process.Start(psi);
                 p?.WaitForExit(4000);
             }
             catch { }

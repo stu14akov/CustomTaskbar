@@ -49,11 +49,13 @@ namespace CustomTaskbar
         private static int _iconWorkerRunning;
         private NewYearEffect _newYear;
         private bool _suppressDeactivate, _activatingOwnBar, _launching;
+        internal bool AllowClose { get; set; }
         public DateTime HiddenAt { get; private set; }
 
         public StartMenu(MainWindow owner)
         {
             _owner = owner;
+            WindowStartupLocation = WindowStartupLocation.Manual;
             InitializeComponent();
             _newYear = new NewYearEffect(EventLayer, compact: false);
             ApplyLocalization();
@@ -65,7 +67,6 @@ namespace CustomTaskbar
                 Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, (IntPtr)(ex | Native.WS_EX_TOOLWINDOW));
                 Native.EnableAdminDrop(_hwnd);
                 HwndSource.FromHwnd(_hwnd)?.AddHook(StartWndProc);
-                ApplyBackdrop();
             };
             new WindowInteropHelper(this).EnsureHandle();
             Deactivated += (_, _) =>
@@ -76,12 +77,14 @@ namespace CustomTaskbar
                 if (!toBar)
                 {
                     IntPtr fg = GetForegroundWindow();
-                    toBar = fg != IntPtr.Zero && TaskbarHost.Bars.Any(b => b.Hwnd == fg);
+                    toBar = (fg != IntPtr.Zero && TaskbarHost.Bars.Any(b => b.Hwnd == fg))
+                        || (Native.GetCursorPos(out var pt) && TaskbarHost.Bars.Any(b => b.ContainsScreenPoint(pt.X, pt.Y)));
                     if (toBar) TaskbarHost.HoldAllBarsForClick(1500);
                 }
                 HideMenu(restorePrevious: false, clearPrevious: toBar);
             };
             Closed += (_, _) => _outsideWatcher?.Stop();
+            Closing += (_, e) => { if (AllowClose) return; e.Cancel = true; HideMenu(restorePrevious: true); };
             PreviewKeyDown += (_, e) =>
             {
                 if (e.Key == Key.Escape)
@@ -107,6 +110,7 @@ namespace CustomTaskbar
         /// </summary>
         private void ApplyBackdrop()
         {
+            if (_hwnd == IntPtr.Zero || !IsVisible) return;
             bool dark = !T.LightTheme;
             bool accent = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
                 "ColorPrevalence", 0) is int cp && cp == 1;
@@ -205,9 +209,8 @@ namespace CustomTaskbar
             ApplyLocalization();
             ApplyColors();
             _newYear?.SetActive(IsVisible && string.Equals(T.EventEffect, "NewYear", StringComparison.OrdinalIgnoreCase));
-            if (_hwnd == IntPtr.Zero) return;
+            if (_hwnd == IntPtr.Zero || !IsVisible) return;
             ApplyBackdrop();
-            if (!IsVisible) return;
             Native.GetWindowRect(_hwnd, out var r);
             ApplyOuterShape(r.Right - r.Left, r.Bottom - r.Top);
         }
@@ -247,7 +250,6 @@ namespace CustomTaskbar
             }
             ApplyLocalization();
             ApplyColors();
-            ApplyBackdrop();
             SearchBox.Text = "";
             ShowView(HomeView);
             HomeView.ScrollToTop();
@@ -309,12 +311,18 @@ namespace CustomTaskbar
                     break;
             }
 
-            Show();
-            Native.ApplyCaptureExclusion(_hwnd, T.ExcludeFromCapture);
-            ForceForeground();
             bool anim = T.Animations;
+            int startX = anim ? _x + _animOffsetX : _x;
+            int startY = anim ? _finalY + _animOffsetY : _finalY;
+            Left = startX / scale;
+            Top = startY / scale;
+            Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, startX, startY, w, h, Native.SWP_NOACTIVATE);
+
+            Show();
+            ApplyBackdrop();
+            ForceForeground();
             for (int pass = 0; pass < 2; pass++) // second pass: WPF may resize after moving to another DPI
-                Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, anim ? _x + _animOffsetX : _x, anim ? _finalY + _animOffsetY : _finalY, w, h, Native.SWP_SHOWWINDOW);
+                Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, startX, startY, w, h, Native.SWP_SHOWWINDOW);
             _outsideWatcher ??= new Native.OutsideClickWatcher(Dispatcher, IsPointInStartOrBar, OnGlobalMouseDownOutside);
             _outsideWatcher.Start();
             ApplyOuterShape(w, h);
@@ -335,7 +343,7 @@ namespace CustomTaskbar
 
         public void Prewarm()
         {
-            string pk = Lang.Code + "|" + string.Join("|", T.StartPinned) + T.StartColumns + T.StartRows + T.LightTheme + T.Foreground + T.HoverBackground + T.FontFamily;
+            string pk = Lang.Code + "|" + string.Join("|", T.StartPinned ?? Enumerable.Empty<string>()) + T.StartColumns + T.StartRows + T.LightTheme + T.Foreground + T.HoverBackground + T.FontFamily;
             if (pk != _pinnedKey) { BuildPinned(); _pinnedKey = pk; }
             if (ShellApps.IsReady)
             {
@@ -407,7 +415,12 @@ namespace CustomTaskbar
             _prevFg = IntPtr.Zero;
 
             if (_hwnd != IntPtr.Zero)
+            {
                 Native.SetWindowPos(_hwnd, Native.HWND_NOTOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+                Backdrop.SetAcrylic(_hwnd, null);
+                int none = 1;
+                Native.DwmSetWindowAttribute(_hwnd, 38, ref none, 4);
+            }
             Hide();
             if (restorePrevious && target != IntPtr.Zero && Native.IsWindow(target))
                 Native.RestoreAndFocusForStartClose(target);
@@ -466,13 +479,58 @@ namespace CustomTaskbar
 
         // ================= apps & icons =================
 
+        private static ImageSource LoadIconWithFallback(string parsing, int px)
+        {
+            if (string.IsNullOrWhiteSpace(parsing)) return null;
+            ImageSource bmp = ShellApps.GetIcon(parsing, px);
+            if (bmp != null) return bmp;
+
+            string resolved = null;
+            if (parsing.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) && File.Exists(parsing))
+            {
+                resolved = PinnedImport.ResolveTarget(parsing);
+                if (!string.IsNullOrWhiteSpace(resolved))
+                {
+                    bmp = ShellApps.GetIcon(resolved, px);
+                    if (bmp != null) return bmp;
+                }
+            }
+
+            foreach (var cand in new[] { parsing, resolved })
+            {
+                if (string.IsNullOrWhiteSpace(cand)) continue;
+                var info = new Native.SHFILEINFO();
+                if (Native.SHGetFileInfo(cand, 0, ref info, (uint)Marshal.SizeOf(info), 0x100 /*ICON|LARGE*/) != IntPtr.Zero
+                    && info.hIcon != IntPtr.Zero)
+                {
+                    try
+                    {
+                        var src = Imaging.CreateBitmapSourceFromHIcon(info.hIcon, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+                        src.Freeze();
+                        bmp = src;
+                    }
+                    catch { }
+                    Native.DestroyIcon(info.hIcon);
+                    if (bmp != null) return bmp;
+                }
+            }
+            return null;
+        }
+
+        private static void CacheIcon(string key, ImageSource bmp)
+        {
+            if (bmp == null) return;
+            if (_sharedIcons.Count > 512) _sharedIcons.Clear();
+            _sharedIcons[key] = bmp;
+        }
+
         private new ImageSource Icon(string parsing, int size = 32)
         {
             int px = (int)Math.Round(size * Math.Max(1, _hwnd != IntPtr.Zero ? Native.GetDpiForWindow(_hwnd) / 96.0 : 1));
             string key = parsing + "|" + px;
             if (_sharedIcons.TryGetValue(key, out var i)) return i;
-            i = ShellApps.GetIcon(parsing, px);
-            _sharedIcons[key] = i;
+            i = LoadIconWithFallback(parsing, px);
+            CacheIcon(key, i);
             return i;
         }
 
@@ -484,6 +542,7 @@ namespace CustomTaskbar
             if (_sharedIcons.TryGetValue(key, out var cached))
             {
                 img.Source = cached;
+                if (img.Tag is UIElement fb && cached != null) fb.Visibility = Visibility.Collapsed;
                 return;
             }
             _iconQueue.Enqueue((img, parsing, px, Dispatcher));
@@ -500,14 +559,18 @@ namespace CustomTaskbar
                             string k = job.parsing + "|" + job.px;
                             if (!_sharedIcons.TryGetValue(k, out var bmp))
                             {
-                                bmp = ShellApps.GetIcon(job.parsing, job.px);
-                                _sharedIcons[k] = bmp;
+                                bmp = LoadIconWithFallback(job.parsing, job.px);
+                                CacheIcon(k, bmp);
                             }
                             if (bmp != null)
                             {
                                 var targetImg = job.img;
                                 var loaded = bmp;
-                                job.disp.BeginInvoke(DispatcherPriority.Background, () => targetImg.Source = loaded);
+                                job.disp.BeginInvoke(DispatcherPriority.Background, () =>
+                                {
+                                    targetImg.Source = loaded;
+                                    if (targetImg.Tag is UIElement fb) fb.Visibility = Visibility.Collapsed;
+                                });
                             }
                         }
                         Interlocked.Exchange(ref _iconWorkerRunning, 0);
@@ -1303,11 +1366,22 @@ namespace CustomTaskbar
 
         private Button MakeTile(string target, string name)
         {
-            var img = new Image { Width = 32, Height = 32, Margin = new Thickness(0, 12, 0, 6) };
+            var iconHost = new Grid { Width = 32, Height = 32, Margin = new Thickness(0, 12, 0, 6) };
+            var fallback = new TextBlock
+            {
+                Text = "\xE737",
+                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                FontSize = 20, Opacity = 0.55,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+            };
+            fallback.SetResourceReference(TextBlock.ForegroundProperty, "SText");
+            var img = new Image { Width = 32, Height = 32, Tag = fallback };
             RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+            iconHost.Children.Add(fallback);
+            iconHost.Children.Add(img);
             SetIconAsync(img, target, 32);
             var panel = new StackPanel { VerticalAlignment = VerticalAlignment.Top };
-            panel.Children.Add(img);
+            panel.Children.Add(iconHost);
             // up to two lines, like "Solitaire & / Casual Games" in Windows
             panel.Children.Add(new TextBlock
             {
@@ -1705,9 +1779,11 @@ namespace CustomTaskbar
             string mathExpr = q.StartsWith("=") ? q.Substring(1).Trim() : q;
             bool looksLikeMath = q.StartsWith("=") ||
                 (mathExpr.Any(char.IsDigit) && mathExpr.IndexOfAny(new[] { '+', '-', '*', '/', '^', '%' }) >= 0);
-            if (looksLikeMath && TryEvalMath(mathExpr, out double calcVal))
+            double calcVal = 0;
+            int mathStatus = looksLikeMath ? TryEvalMathStatus(mathExpr, out calcVal) : 0;
+            if (mathStatus == 1)
             {
-                string valStr = double.IsInteger(calcVal)
+                string valStr = double.IsInteger(calcVal) && Math.Abs(calcVal) <= 9007199254740992.0
                     ? ((long)calcVal).ToString()
                     : calcVal.ToString("G10", System.Globalization.CultureInfo.InvariantCulture);
                 results.Add(new ResultEntry
@@ -1716,6 +1792,16 @@ namespace CustomTaskbar
                     Subtitle = "Калькулятор · Нажмите чтобы скопировать",
                     Glyph = "",
                     Run = () => { try { Clipboard.SetText(valStr); } catch { } }
+                });
+            }
+            else if (mathStatus == -1)
+            {
+                results.Add(new ResultEntry
+                {
+                    Title = Lang.Get("Calc_DivZero"),
+                    Subtitle = mathExpr,
+                    Glyph = "",
+                    Run = () => { }
                 });
             }
 
@@ -1790,48 +1876,73 @@ namespace CustomTaskbar
             }
         }
 
+        private static readonly HashSet<string> ProtectedProcesses = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "System", "Idle", "Registry", "Memory Compression", "smss", "csrss", "wininit",
+            "winlogon", "services", "lsass", "lsaiso", "svchost", "dwm", "fontdrvhost", "sihost", "explorer"
+        };
+
         private void AddLauncherCommands(string cmd, List<ResultEntry> results)
         {
             string l = cmd.ToLowerInvariant();
             if (l.StartsWith("kill"))
             {
                 string target = cmd.Length > 4 ? cmd.Substring(4).Trim() : "";
-                foreach (var p in Process.GetProcesses()
-                    .Where(p => string.IsNullOrEmpty(target) || p.ProcessName.Contains(target, StringComparison.OrdinalIgnoreCase))
-                    .OrderByDescending(p => { try { return p.WorkingSet64; } catch { return 0; } })
-                    .Take(8))
+                int selfPid = Environment.ProcessId;
+                var procs = Process.GetProcesses();
+                try
                 {
-                    string pname = p.ProcessName;
-                    int pid = p.Id;
-                    results.Add(new ResultEntry
+                    foreach (var p in procs
+                        .Where(p =>
+                        {
+                            try
+                            {
+                                if (p.Id == selfPid || p.SessionId == 0) return false;
+                                if (ProtectedProcesses.Contains(p.ProcessName)) return false;
+                                return string.IsNullOrEmpty(target) || p.ProcessName.Contains(target, StringComparison.OrdinalIgnoreCase);
+                            }
+                            catch { return false; }
+                        })
+                        .OrderByDescending(p => { try { return p.WorkingSet64; } catch { return 0; } })
+                        .Take(8))
                     {
-                        Title = $"kill {pname} (PID {pid})",
-                        Subtitle = "Завершить процесс",
-                        Glyph = "",
-                        Run = () => { try { Process.GetProcessById(pid).Kill(); } catch { } }
-                    });
+                        string pname = p.ProcessName;
+                        int pid = p.Id;
+                        results.Add(new ResultEntry
+                        {
+                            Title = $"kill {pname} (PID {pid})",
+                            Subtitle = Lang.Get("Cmd_KillProcess"),
+                            Glyph = "",
+                            Run = () => { try { using var proc = Process.GetProcessById(pid); proc.Kill(); } catch { } }
+                        });
+                    }
+                }
+                finally
+                {
+                    foreach (var p in procs)
+                        try { p.Dispose(); } catch { }
                 }
                 return;
             }
 
             var cmds = new (string name, string desc, string glyph, Action run)[]
             {
-                ("restart", "Перезагрузить компьютер", "", () => Process.Start(new ProcessStartInfo("shutdown", "/r /t 0") { CreateNoWindow = true, UseShellExecute = false })),
-                ("shutdown", "Выключить компьютер", "", () => Process.Start(new ProcessStartInfo("shutdown", "/s /t 0") { CreateNoWindow = true, UseShellExecute = false })),
-                ("sleep", "Перевести ПК в спящий режим", "", () => SetSuspendState(false, false, false)),
-                ("lock", "Заблокировать экран", "", () => LockWorkStation()),
-                ("settings", "Открыть параметры CustomTaskbar", "", () => _owner.OpenSettings()),
-                ("plugins", "Открыть папку plugins/", "", () => Process.Start(new ProcessStartInfo(PluginHost.PluginsFolder) { UseShellExecute = true })),
-                ("kill <имя>", "Завершить процесс (введите имя после >kill )", "", () => { })
+                ("restart", Lang.Get("Cmd_RestartDesc"), "", () => Process.Start(new ProcessStartInfo("shutdown", "/r /t 0") { CreateNoWindow = true, UseShellExecute = false })),
+                ("shutdown", Lang.Get("Cmd_ShutdownDesc"), "", () => Process.Start(new ProcessStartInfo("shutdown", "/s /t 0") { CreateNoWindow = true, UseShellExecute = false })),
+                ("sleep", Lang.Get("Cmd_SleepDesc"), "", () => SetSuspendState(false, false, false)),
+                ("lock", Lang.Get("Cmd_LockDesc"), "", () => LockWorkStation()),
+                ("settings", Lang.Get("Cmd_SettingsDesc"), "", () => _owner.OpenSettings()),
+                ("plugins", Lang.Get("Cmd_PluginsDesc"), "", () => Process.Start(new ProcessStartInfo(PluginHost.PluginsFolder) { UseShellExecute = true })),
+                (Lang.Get("Cmd_KillSyntax"), Lang.Get("Cmd_KillDesc"), "", () => { })
             };
             foreach (var c in cmds.Where(x => string.IsNullOrEmpty(l) || x.name.Contains(l)))
                 results.Add(new ResultEntry { Title = ">" + c.name, Subtitle = c.desc, Glyph = c.glyph, Run = c.run });
         }
 
-        private static bool TryEvalMath(string expr, out double result)
+        private static int TryEvalMathStatus(string expr, out double result)
         {
             result = 0;
-            if (string.IsNullOrWhiteSpace(expr)) return false;
+            if (string.IsNullOrWhiteSpace(expr)) return 0;
             try
             {
                 string s = expr.Replace(',', '.').Replace(" ", "");
@@ -1854,6 +1965,7 @@ namespace CustomTaskbar
                     {
                         char op = s[idx++];
                         double r = ParsePower();
+                        if ((op == '/' || op == '%') && r == 0) throw new DivideByZeroException();
                         v = op == '*' ? v * r : op == '/' ? v / r : v % r;
                     }
                     return v;
@@ -1904,9 +2016,10 @@ namespace CustomTaskbar
                     return double.Parse(s.Substring(start, idx - start), System.Globalization.CultureInfo.InvariantCulture);
                 }
                 result = ParseExpr();
-                return idx == s.Length && !double.IsNaN(result) && !double.IsInfinity(result);
+                return (idx == s.Length && !double.IsNaN(result) && !double.IsInfinity(result)) ? 1 : 0;
             }
-            catch { return false; }
+            catch (DivideByZeroException) { return -1; }
+            catch { return 0; }
         }
 
         private static int Score(string name, string q)
@@ -1925,16 +2038,21 @@ namespace CustomTaskbar
         private static List<string> SearchFiles(string q)
         {
             var list = new List<string>();
+            object connObj = null, rsObj = null;
             try
             {
-                dynamic conn = Activator.CreateInstance(Type.GetTypeFromProgID("ADODB.Connection"));
+                var progType = Type.GetTypeFromProgID("ADODB.Connection");
+                if (progType == null) return list;
+                connObj = Activator.CreateInstance(progType);
+                dynamic conn = connObj;
                 conn.Open("Provider=Search.CollatorDSO;Extended Properties='Application=Windows';");
                 string safe = q.Replace("'", "''").Replace("%", "").Replace("[", "");
                 // ItemPathDisplay is localized ("C:\Пользователи\…") and doesn't exist on disk → use ItemUrl.
                 string sql = "SELECT TOP 6 System.ItemUrl FROM SystemIndex " +
                              $"WHERE System.ItemNameDisplay LIKE '%{safe}%' AND SCOPE='file:' AND System.FileAttributes <> 16 " +
                              "ORDER BY System.DateModified DESC";
-                dynamic rs = conn.Execute(sql);
+                rsObj = conn.Execute(sql);
+                dynamic rs = rsObj;
                 while (!(bool)rs.EOF)
                 {
                     string url = rs.Fields.Item("System.ItemUrl").Value as string; // "file:C:/Users/…"
@@ -1945,9 +2063,13 @@ namespace CustomTaskbar
                     }
                     rs.MoveNext();
                 }
-                rs.Close(); conn.Close();
             }
             catch (Exception ex) { App.Log("file search: " + ex.Message); }
+            finally
+            {
+                try { if (rsObj != null) { ((dynamic)rsObj).Close(); if (Marshal.IsComObject(rsObj)) Marshal.ReleaseComObject(rsObj); } } catch { }
+                try { if (connObj != null) { ((dynamic)connObj).Close(); if (Marshal.IsComObject(connObj)) Marshal.ReleaseComObject(connObj); } } catch { }
+            }
             return list;
         }
 
@@ -1962,7 +2084,12 @@ namespace CustomTaskbar
 
         private void Results_Click(object sender, MouseButtonEventArgs e)
         {
-            if (ResultsList.SelectedItem is ResultEntry r) { HideMenu(); r.Run?.Invoke(); }
+            var dep = e.OriginalSource as DependencyObject;
+            while (dep != null && dep is not ListBoxItem)
+                dep = dep is Visual or System.Windows.Media.Media3D.Visual3D
+                    ? VisualTreeHelper.GetParent(dep)
+                    : LogicalTreeHelper.GetParent(dep);
+            if (dep is ListBoxItem lbi && lbi.DataContext is ResultEntry r) { HideMenu(); r.Run?.Invoke(); }
         }
 
         private void Results_ContextMenuOpening(object sender, ContextMenuEventArgs e)

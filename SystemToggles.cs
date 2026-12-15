@@ -153,45 +153,49 @@ namespace CustomTaskbar
             return null;
         }
 
+        private static int _brightSeq;
+
         public static void SetBrightness(IntPtr hwnd, int pct)
         {
             pct = Math.Clamp(pct, 0, 100);
-            bool appliedDdc = false;
-            try
+            int seq = System.Threading.Interlocked.Increment(ref _brightSeq);
+            Task.Run(() =>
             {
-                IntPtr mon = Native.MonitorFromWindow(hwnd, Native.MONITOR_DEFAULTTONEAREST);
-                if (GetNumberOfPhysicalMonitorsFromHMONITOR(mon, out uint cnt) && cnt > 0)
+                if (System.Threading.Volatile.Read(ref _brightSeq) != seq) return;
+                bool appliedDdc = false;
+                try
                 {
-                    var arr = new PHYSICAL_MONITOR[cnt];
-                    if (GetPhysicalMonitorsFromHMONITOR(mon, cnt, arr))
+                    IntPtr mon = Native.MonitorFromWindow(hwnd, Native.MONITOR_DEFAULTTONEAREST);
+                    if (GetNumberOfPhysicalMonitorsFromHMONITOR(mon, out uint cnt) && cnt > 0)
                     {
-                        try
+                        var arr = new PHYSICAL_MONITOR[cnt];
+                        if (GetPhysicalMonitorsFromHMONITOR(mon, cnt, arr))
                         {
-                            if (GetMonitorBrightness(arr[0].hPhysicalMonitor, out uint min, out uint _, out uint max) && max > min)
+                            try
                             {
-                                uint val = min + (uint)Math.Round((max - min) * (pct / 100.0));
-                                appliedDdc = SetMonitorBrightness(arr[0].hPhysicalMonitor, val);
+                                if (GetMonitorBrightness(arr[0].hPhysicalMonitor, out uint min, out uint _, out uint max) && max > min)
+                                {
+                                    uint val = min + (uint)Math.Round((max - min) * (pct / 100.0));
+                                    appliedDdc = SetMonitorBrightness(arr[0].hPhysicalMonitor, val);
+                                }
                             }
+                            finally { DestroyPhysicalMonitors(cnt, arr); }
                         }
-                        finally { DestroyPhysicalMonitors(cnt, arr); }
                     }
                 }
-            }
-            catch { }
+                catch { }
 
-            if (!appliedDdc)
-            {
-                Task.Run(() =>
+                if (!appliedDdc && System.Threading.Volatile.Read(ref _brightSeq) == seq)
                 {
                     try
                     {
-                        Process.Start(new ProcessStartInfo("powershell",
+                        using var p = Process.Start(new ProcessStartInfo("powershell",
                             $"-NoProfile -WindowStyle Hidden -Command \"try{{(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods).WmiSetBrightness(1,{pct})}}catch{{}}\"")
                         { CreateNoWindow = true, UseShellExecute = false });
                     }
                     catch { }
-                });
-            }
+                }
+            });
         }
     }
 }

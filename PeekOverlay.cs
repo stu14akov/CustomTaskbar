@@ -36,6 +36,7 @@ namespace CustomTaskbar
             };
             new WindowInteropHelper(this).EnsureHandle();
             _fade.Tick += (_, _) => FadeStep();
+            Closed += (_, _) => Release();
         }
 
         /// <summary>Shows only <paramref name="target"/> (or just the desktop when Zero), then raises <paramref name="keepOnTop"/>.</summary>

@@ -36,7 +36,7 @@ namespace CustomTaskbar
         public const int ICON_SMALL = 0, ICON_BIG = 1, ICON_SMALL2 = 2;
         public const int GCLP_HICON = -14, GCLP_HICONSM = -34;
         public static readonly IntPtr HWND_TOP = IntPtr.Zero, HWND_TOPMOST = new IntPtr(-1), HWND_NOTOPMOST = new IntPtr(-2);
-        public const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;
+        public const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40, SWP_ASYNCWINDOWPOS = 0x4000;
         public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9, DWMWA_CLOAKED = 14;
         public const uint PW_RENDERFULLCONTENT = 0x2;
 
@@ -359,6 +359,16 @@ namespace CustomTaskbar
 
             if (ok || GetForegroundWindow() == h)
                 return ActivateOutcome.Activated;
+
+            // Классический обход ForegroundLock, когда полноэкранная игра удерживает фокус.
+            const byte VK_MENU = 0x12;
+            keybd_event(VK_MENU, 0, 0, UIntPtr.Zero);
+            keybd_event(VK_MENU, 0, 2 /*KEYEVENTF_KEYUP*/, UIntPtr.Zero);
+            if (SetForegroundWindow(h))
+            {
+                BringWindowToTop(h);
+                return ActivateOutcome.Activated;
+            }
 
             // Если AttachThreadInput заблокирован чужим окном (напр. защитой игры), поднимаем по Z-order
             // без повторных SetForegroundWindow, чтобы не провоцировать ложное мигание.
@@ -762,6 +772,9 @@ namespace CustomTaskbar
                 string finalArgs = isShell ? target : (args ?? "");
                 string dir = !isShell && !isUri ? (System.IO.Path.GetDirectoryName(target) ?? "") : "";
                 if (LaunchUnelevated(file, finalArgs, dir)) return;
+                // Fallback через explorer.exe с обычным токеном, чтобы .lnk/URI/папки не наследовали права администратора
+                string exp = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                if (LaunchUnelevatedViaShellToken(exp, $"\"{target}\"", "", 1)) return;
             }
 
             if (isShell)

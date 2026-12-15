@@ -1127,6 +1127,14 @@ namespace CustomTaskbar
             if (dlg.ShowDialog(this) != true) return;
             var copy = T.Clone();
             copy.Pinned.Clear(); copy.Order.Clear(); copy.Unpinned.Clear();
+            copy.InsiderKey = "";
+            copy.SelectedVpnPath = "";
+            copy.CustomVpnApps.Clear();
+            copy.StartPinned.Clear();
+            copy.StartPresets.Clear();
+            copy.StartPinnedFolders.Clear();
+            copy.TaskbarFolders.Clear();
+            copy.Workspaces.Clear();
             System.IO.File.WriteAllText(dlg.FileName, System.Text.Json.JsonSerializer.Serialize(copy,
                 new System.Text.Json.JsonSerializerOptions { WriteIndented = true }), System.Text.Encoding.UTF8);
         }
@@ -1328,16 +1336,37 @@ namespace CustomTaskbar
             {
                 try { swatch.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(box.Text)); } catch { }
             }
+            bool IsValidHexColor(string s, out Color parsed)
+            {
+                parsed = default;
+                if (string.IsNullOrWhiteSpace(s)) return false;
+                string trimmed = s.Trim();
+                if (!System.Text.RegularExpressions.Regex.IsMatch(trimmed, @"^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"))
+                    return false;
+                try { parsed = (Color)ColorConverter.ConvertFromString(trimmed); return true; }
+                catch { return false; }
+            }
             Paint();
             box.TextChanged += (_, _) =>
             {
-                try
+                if (IsValidHexColor(box.Text, out var c))
                 {
-                    var c = (Color)ColorConverter.ConvertFromString(box.Text);
+                    box.BorderBrush = (Brush)Resources["LineBrush"];
                     p.SetValue(T, $"#{c.A:X2}{c.R:X2}{c.G:X2}{c.B:X2}");
                     Paint(); Changed();
                 }
-                catch { }
+                else
+                {
+                    box.BorderBrush = new SolidColorBrush(Color.FromRgb(0xFF, 0x55, 0x55));
+                }
+            };
+            box.LostFocus += (_, _) =>
+            {
+                if (!IsValidHexColor(box.Text, out _))
+                {
+                    box.Text = p.GetValue(T) as string ?? "#FF000000";
+                    box.BorderBrush = (Brush)Resources["LineBrush"];
+                }
             };
             var pick = new Button { Content = Lang.Get("Common_Pick"), Style = (Style)Resources["Btn"], Margin = new Thickness(8, 0, 0, 0) };
             pick.Click += (_, _) =>
@@ -1535,7 +1564,7 @@ namespace CustomTaskbar
             });
 
             T.ZoneLeft ??= new() { "Apps", "Folders" };
-            T.ZoneCenter ??= new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Plugins" };
+            T.ZoneCenter ??= new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Event", "Plugins" };
             T.ZoneRight ??= new() { "Tray", "Quick", "Clock" };
             if (!T.ZoneLeft.Contains("Folders", StringComparer.OrdinalIgnoreCase)
                 && !T.ZoneCenter.Contains("Folders", StringComparer.OrdinalIgnoreCase)
@@ -1544,6 +1573,14 @@ namespace CustomTaskbar
                 int appsIdx = T.ZoneLeft.FindIndex(x => string.Equals(x, "Apps", StringComparison.OrdinalIgnoreCase));
                 if (appsIdx >= 0) T.ZoneLeft.Insert(appsIdx + 1, "Folders");
                 else T.ZoneLeft.Add("Folders");
+            }
+            if (!T.ZoneLeft.Contains("Event", StringComparer.OrdinalIgnoreCase)
+                && !T.ZoneCenter.Contains("Event", StringComparer.OrdinalIgnoreCase)
+                && !T.ZoneRight.Contains("Event", StringComparer.OrdinalIgnoreCase))
+            {
+                int plugIdx = T.ZoneCenter.FindIndex(x => string.Equals(x, "Plugins", StringComparison.OrdinalIgnoreCase));
+                if (plugIdx >= 0) T.ZoneCenter.Insert(plugIdx, "Event");
+                else T.ZoneCenter.Add("Event");
             }
 
             var cols = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 12) };
@@ -1555,7 +1592,7 @@ namespace CustomTaskbar
             ActionRow("Сбросить раскладку", "Вернуть расположение блоков по умолчанию", "Сбросить", () =>
             {
                 T.ZoneLeft = new() { "Apps", "Folders" };
-                T.ZoneCenter = new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Plugins" };
+                T.ZoneCenter = new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Event", "Plugins" };
                 T.ZoneRight = new() { "Tray", "Quick", "Clock" };
                 Changed(rebuild: true);
             });
@@ -1684,15 +1721,25 @@ namespace CustomTaskbar
                 ShowPage(_page);
             });
 
-            Header("Плагинная система (plugins/)");
-            ActionRow("Папка плагинов (C# скрипты и .dll)", PluginHost.PluginsFolder, "Открыть папку", () =>
+            Header(Lang.Get("Plugins_Section"));
+            var plugEnableCb = new CheckBox { Style = (Style)Resources["ToggleSwitch"], IsChecked = T.PluginsEnabled };
+            plugEnableCb.Click += (_, _) =>
+            {
+                T.PluginsEnabled = plugEnableCb.IsChecked == true;
+                T.Save();
+                TaskbarHost.ReloadPlugins();
+                ShowPage(_page);
+            };
+            Card(Lang.Get("Plugins_EnableTitle"), Lang.Get("Plugins_EnableDesc"), plugEnableCb);
+
+            ActionRow(Lang.Get("Plugins_OpenFolder"), PluginHost.PluginsFolder, Lang.Get("Common_OpenFolder"), () =>
             {
                 System.IO.Directory.CreateDirectory(PluginHost.PluginsFolder);
-                Process.Start(new ProcessStartInfo(PluginHost.PluginsFolder) { UseShellExecute = true });
+                Native.LaunchShellTarget(PluginHost.PluginsFolder);
             });
-            ActionRow("Перезагрузить плагины",
-                PluginHost.LoadedNames.Count > 0 ? "Загружено: " + string.Join(", ", PluginHost.LoadedNames) : "Поместите .cs или .dll в папку plugins/ (пример HelloWidget.cs.example внутри)",
-                "Перезагрузить", () =>
+            ActionRow(Lang.Get("Plugins_Reload"),
+                PluginHost.LoadedNames.Count > 0 ? "Loaded: " + string.Join(", ", PluginHost.LoadedNames) : PluginHost.PluginsFolder,
+                Lang.Get("Plugins_Reload"), () =>
                 {
                     TaskbarHost.ReloadPlugins();
                     ShowPage(_page);
@@ -1702,7 +1749,7 @@ namespace CustomTaskbar
             {
                 PagePanel.Children.Add(new TextBlock
                 {
-                    Text = "Ошибки плагинов:\n" + string.Join("\n", PluginHost.Errors),
+                    Text = Lang.Get("Plugins_ErrorsPrefix") + string.Join("\n", PluginHost.Errors),
                     Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0x7A, 0x7A)),
                     FontSize = 12,
                     TextWrapping = TextWrapping.Wrap,
@@ -1751,7 +1798,7 @@ namespace CustomTaskbar
                     if (pending is { UpdateAvailable: true, DownloadUrl: not null } info)
                     {
                         status.Text = Lang.Get("Upd_Downloading");
-                        bool ok = await Updater.DownloadAndInstallAsync(info.DownloadUrl);
+                        bool ok = await Updater.DownloadAndInstallAsync(info.DownloadUrl, info.ExpectedSha256);
                         if (!ok)
                         {
                             status.Text = Lang.Get("Upd_Error");

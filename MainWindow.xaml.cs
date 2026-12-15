@@ -106,7 +106,7 @@ namespace CustomTaskbar
         private void OnBarClosed()
         {
             _closed = true;
-            foreach (var timer in new[] { _fastTimer, _slowTimer, _widgetTimer, _autoHideTimer, _desktopPeekTimer, _hoverTimer, _hideTimer, _switchTimer, _workAreaTimer })
+            foreach (var timer in new[] { _fastTimer, _slowTimer, _widgetTimer, _autoHideTimer, _desktopPeekTimer, _hoverTimer, _hideTimer, _switchTimer, _workAreaTimer, _holdTimer })
                 timer?.Stop();
             if (_saveTimer.IsEnabled)
             {
@@ -127,10 +127,13 @@ namespace CustomTaskbar
             if (_settings != null && _settings.BelongsTo(this)) { CloseQuietly(_settings); _settings = null; }
             _start?.HideMenu(); // hide first: closing a visible Start would try to hide itself while closing
             _folderPopup?.Hide();
+            if (_start != null) _start.AllowClose = true;
             CloseQuietly(_start);
             CloseQuietly(_preview);
             CloseQuietly(_peek);
+            if (_calendarPopup != null) _calendarPopup.AllowClose = true;
             CloseQuietly(_calendarPopup);
+            if (_quickPopup != null) _quickPopup.AllowClose = true;
             CloseQuietly(_quickPopup);
             CloseQuietly(_folderPopup);
             ReleaseHotkey();
@@ -366,7 +369,8 @@ namespace CustomTaskbar
             app["MenuBorder"] = new SolidColorBrush(Surface.ThemeBorder(t, minAlpha: 0x44));
             app["MenuLine"] = new SolidColorBrush(Color.FromArgb(0x1F, fg.R, fg.G, fg.B));
 
-            FontSize = t.FontSize;
+            double safeFontSize = double.IsFinite(t.FontSize) && t.FontSize > 0 ? Math.Clamp(t.FontSize, 6, 48) : 12;
+            FontSize = safeFontSize;
             try { FontFamily = new FontFamily(t.FontFamily); } catch { }
 
             WidgetsButton.Visibility = Vis(effWidgets);
@@ -374,6 +378,7 @@ namespace CustomTaskbar
             TaskViewButton.Visibility = Vis(t.ShowTaskView);
             LangButton.Visibility = Vis(t.ShowLanguage);
             PinnedTray.Visibility = Vis(effTray);
+            ChevronButton.Visibility = Vis(effTray && _overflowTray.Count > 0);
             ToggleButton.Visibility = Vis(t.ShowToggleButton);
             ClockButton.Visibility = Vis(t.ShowClock || t.ShowBell);
             ClockText.Visibility = Vis(t.ShowClock);
@@ -407,8 +412,8 @@ namespace CustomTaskbar
             EventWidgetBox.Visibility = Vis(t.WidgetNextEvent);
             _lastEventKey = null;
 
-            ApplyZoneLayout();
             ApplyEdgeOrientation(edge, vertical, t);
+            ApplyZoneLayout();
             ApplyBackground();
             ApplyStartVisual();
             UpdateIconSize();
@@ -436,7 +441,7 @@ namespace CustomTaskbar
         private void ApplyZoneLayout()
         {
             _theme.ZoneLeft ??= new() { "Apps", "Folders" };
-            _theme.ZoneCenter ??= new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Plugins" };
+            _theme.ZoneCenter ??= new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Event", "Plugins" };
             _theme.ZoneRight ??= new() { "Tray", "Quick", "Clock" };
             bool hasFoldersMod = _theme.ZoneLeft.Contains("Folders", StringComparer.OrdinalIgnoreCase)
                 || _theme.ZoneCenter.Contains("Folders", StringComparer.OrdinalIgnoreCase)
@@ -446,6 +451,15 @@ namespace CustomTaskbar
                 int appsIdx = _theme.ZoneLeft.FindIndex(x => string.Equals(x, "Apps", StringComparison.OrdinalIgnoreCase));
                 if (appsIdx >= 0) _theme.ZoneLeft.Insert(appsIdx + 1, "Folders");
                 else _theme.ZoneLeft.Add("Folders");
+            }
+            bool hasEventMod = _theme.ZoneLeft.Contains("Event", StringComparer.OrdinalIgnoreCase)
+                || _theme.ZoneCenter.Contains("Event", StringComparer.OrdinalIgnoreCase)
+                || _theme.ZoneRight.Contains("Event", StringComparer.OrdinalIgnoreCase);
+            if (!hasEventMod)
+            {
+                int plugIdx = _theme.ZoneCenter.FindIndex(x => string.Equals(x, "Plugins", StringComparison.OrdinalIgnoreCase));
+                if (plugIdx >= 0) _theme.ZoneCenter.Insert(plugIdx, "Event");
+                else _theme.ZoneCenter.Add("Event");
             }
 
             var map = new System.Collections.Generic.Dictionary<string, UIElement>(StringComparer.OrdinalIgnoreCase)
@@ -490,13 +504,14 @@ namespace CustomTaskbar
             bool onlyAppsAndFolders = ZoneLeftPanel.Children.Contains(MainGroup)
                 && ZoneLeftPanel.Children.Cast<UIElement>().All(el =>
                     el == MainGroup || el == FoldersBox || el.Visibility != Visibility.Visible);
+            bool centerHasVisible = ZoneCenterPanel.Children.Cast<UIElement>().Any(el => el.Visibility == Visibility.Visible);
             bool centerApps = string.Equals(_theme.Alignment, "center", StringComparison.OrdinalIgnoreCase) && onlyAppsAndFolders;
             if (vertical)
             {
                 Grid.SetColumnSpan(ZoneLeftPanel, 1);
                 Grid.SetColumn(ZoneLeftPanel, 0);
                 Grid.SetRow(ZoneLeftPanel, 0);
-                if (centerApps)
+                if (centerApps && !centerHasVisible)
                 {
                     ZoneLeftPanel.VerticalAlignment = VerticalAlignment.Center;
                     Grid.SetRowSpan(ZoneLeftPanel, 3);
@@ -518,6 +533,13 @@ namespace CustomTaskbar
                 ZoneLeftPanel.HorizontalAlignment = HorizontalAlignment.Center;
                 Grid.SetColumnSpan(ZoneLeftPanel, 3);
                 Panel.SetZIndex(ZoneLeftPanel, -1);
+
+                // Если в центре включены виджеты (погода и т.д.), переносим их влево (как в Windows 11),
+                // чтобы они не пересекались с центрированными иконками и пилюлями.
+                Grid.SetColumn(ZoneCenterPanel, 0);
+                Grid.SetRow(ZoneCenterPanel, 0);
+                ZoneCenterPanel.HorizontalAlignment = HorizontalAlignment.Left;
+                ZoneCenterPanel.Margin = new Thickness(8, 0, 0, 0);
             }
             else
             {
@@ -528,6 +550,11 @@ namespace CustomTaskbar
                 ZoneLeftPanel.HorizontalAlignment = HorizontalAlignment.Left;
                 Grid.SetColumnSpan(ZoneLeftPanel, 1);
                 Panel.SetZIndex(ZoneLeftPanel, 0);
+
+                Grid.SetColumn(ZoneCenterPanel, 1);
+                Grid.SetRow(ZoneCenterPanel, 0);
+                ZoneCenterPanel.HorizontalAlignment = HorizontalAlignment.Center;
+                ZoneCenterPanel.Margin = new Thickness(0);
             }
         }
 
@@ -597,8 +624,8 @@ namespace CustomTaskbar
                 ClockOuterPanel.Orientation = Orientation.Vertical;
                 ClockText.HorizontalAlignment = HorizontalAlignment.Center;
                 ClockText.TextAlignment = TextAlignment.Center;
-                ClockText.FontSize = 11;
-                ClockText.LineHeight = 12.5;
+                ClockText.FontSize = 10.5;
+                ClockText.LineHeight = double.NaN;
                 DateText.HorizontalAlignment = HorizontalAlignment.Center;
                 DateText.TextAlignment = TextAlignment.Center;
                 DateText.FontSize = 9.5;
@@ -606,7 +633,7 @@ namespace CustomTaskbar
                 BellBox.Margin = new Thickness(0, t.ShowClock ? 4 : 0, 0, 0);
                 ClockButton.HorizontalAlignment = HorizontalAlignment.Stretch;
                 ClockButton.Margin = new Thickness(0);
-                ClockButton.Padding = new Thickness(0, 6, 0, 6);
+                ClockButton.Padding = new Thickness(2, 6, 2, 6);
 
                 MediaInnerPanel.Orientation = Orientation.Vertical;
                 MediaWidgetBox.HorizontalAlignment = HorizontalAlignment.Stretch;
@@ -710,14 +737,15 @@ namespace CustomTaskbar
                 QuickButton.HorizontalAlignment = HorizontalAlignment.Left;
                 QuickButton.Padding = new Thickness(10, 0, 10, 0);
 
+                double safeFontSize = double.IsFinite(t.FontSize) && t.FontSize > 0 ? Math.Clamp(t.FontSize, 6, 48) : 12;
                 ClockOuterPanel.Orientation = Orientation.Horizontal;
                 ClockText.HorizontalAlignment = HorizontalAlignment.Right;
                 ClockText.TextAlignment = TextAlignment.Right;
-                ClockText.FontSize = t.FontSize;
+                ClockText.FontSize = safeFontSize;
                 ClockText.LineHeight = double.NaN;
                 DateText.HorizontalAlignment = HorizontalAlignment.Right;
                 DateText.TextAlignment = TextAlignment.Right;
-                DateText.FontSize = t.FontSize;
+                DateText.FontSize = safeFontSize;
                 DateText.Opacity = 1.0;
                 BellBox.Margin = new Thickness(t.ShowClock ? 10 : 0, 0, 0, 0);
                 ClockButton.HorizontalAlignment = HorizontalAlignment.Left;
@@ -837,10 +865,10 @@ namespace CustomTaskbar
         {
             var t = _theme;
             var c = C(t.Background);
-            var radius = new CornerRadius(t.CornerRadius);
+            var mcBg = MonCfg();
+            var radius = new CornerRadius(mcBg?.CornerRadius ?? t.CornerRadius);
             foreach (var b in new[] { BgLayer, ImageLayer, DimLayer }) b.CornerRadius = radius;
 
-            var mcBg = MonCfg();
             bool floating = (mcBg?.FloatingMargin ?? (int)t.FloatingMargin) > 0 || (mcBg?.CornerRadius ?? (int)t.CornerRadius) > 0;
             TopLine.Visibility = floating ? Visibility.Collapsed : Visibility.Visible;
             TopLine.Background = new SolidColorBrush(C(t.BorderColor));
@@ -913,14 +941,15 @@ namespace CustomTaskbar
         private Brush LoadImageBrush(Theme t)
         {
             // Don't re-read the file on every settings change (slider drags).
-            string key = $"{t.BackgroundImage}|{t.ImageStretch}|{t.ImageOpacity}|{t.Height}";
+            double effH = MonCfg()?.Height ?? t.Height;
+            string key = $"{t.BackgroundImage}|{t.ImageStretch}|{t.ImageOpacity}|{effH}";
             if (key == _imageKey) return _imageBrush;
             _imageKey = key;
-            _imageBrush = LoadImageBrushCore(t);
+            _imageBrush = LoadImageBrushCore(t, effH);
             return _imageBrush;
         }
 
-        private Brush LoadImageBrushCore(Theme t)
+        private Brush LoadImageBrushCore(Theme t, double effH)
         {
             try
             {
@@ -940,7 +969,7 @@ namespace CustomTaskbar
                         brush.Stretch = Stretch.Uniform;
                         brush.TileMode = TileMode.Tile;
                         brush.ViewportUnits = BrushMappingMode.Absolute;
-                        double h = t.Height, w = img.PixelHeight > 0 ? img.PixelWidth * h / img.PixelHeight : h;
+                        double h = effH, w = img.PixelHeight > 0 ? img.PixelWidth * h / img.PixelHeight : h;
                         brush.Viewport = new Rect(0, 0, w, h);
                         break;
                     default: brush.Stretch = Stretch.UniformToFill; break;
@@ -1089,7 +1118,7 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
             if (vertical)
             {
                 clockStr = _theme.ShowSeconds
-                    ? now.ToString("HH:mm") + "\n:" + now.ToString("ss")
+                    ? now.ToString("HH:mm:ss")
                     : now.ToString("HH:mm");
             }
             else
@@ -1107,7 +1136,9 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
                 _lastClockText = clockStr;
                 ClockText.Text = clockStr;
             }
-            string dateStr = vertical ? now.ToString("dd.MM") : now.ToString(_theme.DateFormat);
+            string dateStr;
+            try { dateStr = vertical ? now.ToString("dd.MM") : now.ToString(string.IsNullOrWhiteSpace(_theme.DateFormat) ? "dd.MM.yyyy" : _theme.DateFormat); }
+            catch (FormatException) { dateStr = now.ToString("dd.MM.yyyy"); }
             if (dateStr != _lastDateText)
             {
                 _lastDateText = dateStr;
@@ -1141,7 +1172,8 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
         private void UpdateStatusIcons()
         {
             var snap = TelemetryService.Current;
-            bool upd = snap.UpdatePending && _theme.ShowTray;
+            bool effTray = MonCfg()?.ShowTray ?? _theme.ShowTray;
+            bool upd = snap.UpdatePending && effTray;
             if (_lastUpdatePending != upd)
             {
                 _lastUpdatePending = upd;
@@ -1205,10 +1237,13 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
 
         private static string CompactNetSpeed(double bytesPerSec)
         {
-            string full = SystemStats.Speed(bytesPerSec).Replace(" ", "");
-            return full
-                .Replace("КБ/с", "К").Replace("МБ/с", "М").Replace("ГБ/с", "Г").Replace("Б/с", "Б")
-                .Replace("KB/s", "K").Replace("MB/s", "M").Replace("GB/s", "G").Replace("B/s", "B");
+            if (bytesPerSec < 1024) return $"{Math.Round(bytesPerSec):0}" + (Lang.Code == "en" ? "B" : "Б");
+            double kb = bytesPerSec / 1024.0;
+            if (kb < 1024) return (kb >= 100 ? $"{kb:0}" : $"{kb:0.#}") + (Lang.Code == "en" ? "K" : "К");
+            double mb = kb / 1024.0;
+            if (mb < 1024) return (mb >= 10 ? $"{mb:0}" : $"{mb:0.#}") + (Lang.Code == "en" ? "M" : "М");
+            double gb = mb / 1024.0;
+            return $"{gb:0.#}" + (Lang.Code == "en" ? "G" : "Г");
         }
 
         private void UpdateWidgets()
@@ -1219,8 +1254,8 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
             {
                 string fullCpu = Lang.Format("Widget_Cpu", snap.Cpu);
                 string fullRam = Lang.Format("Widget_Ram", snap.Ram);
-                string cpu = vertical ? (snap.Cpu >= 100 ? "Ц 100%" : fullCpu.Replace("  ", " ")) : fullCpu;
-                string ram = vertical ? (snap.Ram >= 100 ? "О 100%" : fullRam.Replace("  ", " ")) : fullRam;
+                string cpu = vertical ? (snap.Cpu >= 100 ? Lang.Format("Widget_CpuCompact", snap.Cpu) : fullCpu.Replace("  ", " ")) : fullCpu;
+                string ram = vertical ? (snap.Ram >= 100 ? Lang.Format("Widget_RamCompact", snap.Ram) : fullRam.Replace("  ", " ")) : fullRam;
                 if (_lastCpuText != cpu) { _lastCpuText = cpu; CpuText.Text = cpu; }
                 if (_lastRamText != ram) { _lastRamText = ram; RamText.Text = ram; }
                 StatsWidgetBox.ToolTip = vertical ? $"{fullCpu}\n{fullRam}" : null;
@@ -1723,11 +1758,10 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
         {
             if (h == IntPtr.Zero || h == _hwnd || WindowTracker.Ignored.Contains(h)) return false;
             if (!Native.IsWindow(h) || !Native.IsWindowVisible(h) || Native.IsIconic(h) || Native.IsCloaked(h)) return false;
-            // При AutoHide рабочая область = полный экран, поэтому обычное развёрнутое окно
-            // занимает весь экран и попадает в FullScreenApps. Отличаем по IsZoomed + рамке окна.
+            // Развёрнутые окна (в т.ч. безрамочные Chrome/Electron/VS Code) имеют WS_MAXIMIZE без WS_POPUP.
             long style = Native.GetWindowLongPtr(h, Native.GWL_STYLE).ToInt64();
-            bool hasFrame = (style & (Native.WS_CAPTION | Native.WS_THICKFRAME)) != 0;
-            if (Native.IsZoomed(h) && hasFrame) return false;
+            const long WS_POPUP = 0x80000000;
+            if (Native.IsZoomed(h) && (style & WS_POPUP) == 0) return false;
             return true;
         }
 
@@ -1856,7 +1890,13 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
                     Dispatcher.BeginInvoke(ApplyTheme); // accent / transparency changed in Windows settings
             }
             else if (_taskbarCreatedMsg != 0 && msg == _taskbarCreatedMsg && !_usingSystem)
-                Dispatcher.BeginInvoke(() => { SystemTaskbar.Hide(); PositionBar(); });
+                Dispatcher.BeginInvoke(() =>
+                {
+                    SystemTaskbar.Hide();
+                    PositionBar();
+                    if (this == TaskbarHost.Primary)
+                        ShellHost.OnExplorerRestarted();
+                });
             return IntPtr.Zero;
         }
 
@@ -2444,10 +2484,15 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
                 WindowTracker.CloseWindow(h);
                 Dispatcher.BeginInvoke(DispatcherPriority.Background, async () =>
                 {
-                    await System.Threading.Tasks.Task.Delay(150);
-                    _tracker.Refresh();
-                    if (_preview.Item is { IsRunning: true } && _hoverButton != null) ShowPreviewFor(_hoverButton, force: true);
-                    else HidePreview();
+                    try
+                    {
+                        await System.Threading.Tasks.Task.Delay(150);
+                        if (_closed) return;
+                        _tracker.Refresh();
+                        if (_preview.Item is { IsRunning: true } && _hoverButton != null) ShowPreviewFor(_hoverButton, force: true);
+                        else HidePreview();
+                    }
+                    catch (Exception ex) { Log(ex); }
                 });
             };
             _preview.ThumbClicked += (h, b) =>
@@ -3018,18 +3063,23 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
             }
             Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, async () =>
             {
-                await System.Threading.Tasks.Task.Delay(800);
-                var t = Theme.ImportFromSystem();
-                t.KeepPersonal(_theme);
-                ReplaceTheme(t);
-                _theme.Save();
-                if (wasOurs)
+                try
                 {
-                    TaskbarHost.UsingSystem = false;
-                    foreach (var b in TaskbarHost.Bars.ToList()) b.SwitchToOurs();
-                    ShellHost.RefreshTrayHost();
+                    await System.Threading.Tasks.Task.Delay(800);
+                    if (_closed) return;
+                    var t = Theme.ImportFromSystem();
+                    t.KeepPersonal(_theme);
+                    ReplaceTheme(t);
+                    _theme.Save();
+                    if (wasOurs)
+                    {
+                        TaskbarHost.UsingSystem = false;
+                        foreach (var b in TaskbarHost.Bars.ToList()) b.SwitchToOurs();
+                        ShellHost.RefreshTrayHost();
+                    }
+                    _settings?.Reload();
                 }
-                _settings?.Reload();
+                catch (Exception ex) { Log(ex); }
             });
         }
 

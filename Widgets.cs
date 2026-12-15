@@ -98,7 +98,7 @@ namespace CustomTaskbar
         /// </summary>
         private static async Task MediaLoopAsync(CancellationToken token)
         {
-            await _media.InitAsync().ConfigureAwait(false);
+            try { await _media.InitAsync().ConfigureAwait(false); } catch { }
             while (!token.IsCancellationRequested)
             {
                 try
@@ -1290,8 +1290,8 @@ namespace CustomTaskbar
             LogMedia($"{action} key={cur.Key} smtc={cur.IsSmtc} route={route} ok={ok}");
         }
 
-        public async void Next() => await SkipAsync("next", 0xB0, APPCOMMAND_MEDIA_NEXTTRACK);
+        public async void Next() { try { await SkipAsync("next", 0xB0, APPCOMMAND_MEDIA_NEXTTRACK); } catch { } }
 
-        public async void Previous() => await SkipAsync("prev", 0xB1, APPCOMMAND_MEDIA_PREVIOUSTRACK);
+        public async void Previous() { try { await SkipAsync("prev", 0xB1, APPCOMMAND_MEDIA_PREVIOUSTRACK); } catch { } }
     }
 }

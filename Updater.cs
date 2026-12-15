@@ -19,6 +19,7 @@ namespace CustomTaskbar
         public bool UpdateAvailable { get; init; }
         public string LatestTag { get; init; }
         public string DownloadUrl { get; init; }
+        public string ExpectedSha256 { get; init; }
         public string Error { get; init; }
     }
 
@@ -86,7 +87,7 @@ namespace CustomTaskbar
                     if (!TaskbarHost.Theme.AutoUpdate) return;
                     var res = await CheckAsync().ConfigureAwait(false);
                     if (res.Success && res.UpdateAvailable && !string.IsNullOrEmpty(res.DownloadUrl))
-                        await DownloadAndInstallAsync(res.DownloadUrl).ConfigureAwait(false);
+                        await DownloadAndInstallAsync(res.DownloadUrl, res.ExpectedSha256).ConfigureAwait(false);
                 }
                 catch (Exception ex) { App.Log("auto-update: " + ex.Message); }
             });
@@ -100,12 +101,36 @@ namespace CustomTaskbar
             return await CheckGitHubAsync().ConfigureAwait(false);
         }
 
+        private static bool IsAllowedDownloadUrl(string url)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var u)) return false;
+            if (!string.Equals(u.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+            string host = u.Host.ToLowerInvariant();
+            return host == "github.com"
+                || host.EndsWith(".githubusercontent.com", StringComparison.Ordinal)
+                || host == "tg-sub-bot-p1yy.onrender.com";
+        }
+
+        private static string NormalizeSha256(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            string s = raw.Trim();
+            if (s.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)) s = s[7..].Trim();
+            return s.Length == 64 && System.Text.RegularExpressions.Regex.IsMatch(s, "^[0-9a-fA-F]{64}$")
+                ? s.ToLowerInvariant()
+                : null;
+        }
+
         private static async Task<UpdateCheckResult> CheckInsiderAsync(string key)
         {
             try
             {
-                string url = $"{InsiderApiBase}/api/update?key={Uri.EscapeDataString(key)}&hwid={Uri.EscapeDataString(GetDeviceHwid())}&ver={Uri.EscapeDataString(CurrentVersionTag)}";
-                using var resp = await Http.GetAsync(url).ConfigureAwait(false);
+                string hwid = GetDeviceHwid();
+                string url = $"{InsiderApiBase}/api/update?key={Uri.EscapeDataString(key)}&hwid={Uri.EscapeDataString(hwid)}&ver={Uri.EscapeDataString(CurrentVersionTag)}";
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                req.Headers.TryAddWithoutValidation("X-Insider-Key", key);
+                req.Headers.TryAddWithoutValidation("X-Device-Hwid", hwid);
+                using var resp = await Http.SendAsync(req).ConfigureAwait(false);
                 string json = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
                 using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
@@ -123,6 +148,10 @@ namespace CustomTaskbar
 
                 string tag = root.TryGetProperty("latestTag", out var tagEl) ? tagEl.GetString() : null;
                 string dlUrl = root.TryGetProperty("downloadUrl", out var dlEl) ? dlEl.GetString() : null;
+                string sha = root.TryGetProperty("sha256", out var shEl) ? NormalizeSha256(shEl.GetString()) : null;
+                if (!string.IsNullOrEmpty(dlUrl) && !IsAllowedDownloadUrl(dlUrl))
+                    return new UpdateCheckResult { Error = "Недопустимый URL загрузки" };
+
                 var remote = ParseVersion(tag);
                 if (remote == null)
                     return new UpdateCheckResult { Error = "Некорректная версия релиза" };
@@ -133,7 +162,8 @@ namespace CustomTaskbar
                     Success = true,
                     UpdateAvailable = newer && !string.IsNullOrEmpty(dlUrl),
                     LatestTag = tag ?? $"v{remote.Major}.{remote.Minor}",
-                    DownloadUrl = dlUrl
+                    DownloadUrl = dlUrl,
+                    ExpectedSha256 = sha
                 };
             }
             catch (Exception ex)
@@ -165,20 +195,26 @@ namespace CustomTaskbar
                     return new UpdateCheckResult { Error = "Некорректная версия тега" };
 
                 string url = null;
+                string sha = null;
                 if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var asset in assets.EnumerateArray())
                     {
                         string name = asset.TryGetProperty("name", out var nEl) ? nEl.GetString() : null;
                         string dl = asset.TryGetProperty("browser_download_url", out var uEl) ? uEl.GetString() : null;
-                        if (string.IsNullOrEmpty(dl)) continue;
+                        string dig = asset.TryGetProperty("digest", out var dEl) ? NormalizeSha256(dEl.GetString()) : null;
+                        if (string.IsNullOrEmpty(dl) || !IsAllowedDownloadUrl(dl)) continue;
                         if (string.Equals(name, "CustomTaskbar.exe", StringComparison.OrdinalIgnoreCase))
                         {
                             url = dl;
+                            sha = dig;
                             break;
                         }
                         if (url == null && name != null && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                        {
                             url = dl;
+                            sha = dig;
+                        }
                     }
                 }
 
@@ -188,7 +224,8 @@ namespace CustomTaskbar
                     Success = true,
                     UpdateAvailable = newer && !string.IsNullOrEmpty(url),
                     LatestTag = tag ?? $"v{remote.Major}.{remote.Minor}",
-                    DownloadUrl = url
+                    DownloadUrl = url,
+                    ExpectedSha256 = sha
                 };
             }
             catch (Exception ex)
@@ -197,9 +234,13 @@ namespace CustomTaskbar
             }
         }
 
-        public static async Task<bool> DownloadAndInstallAsync(string downloadUrl)
+        public static async Task<bool> DownloadAndInstallAsync(string downloadUrl, string expectedSha256 = null)
         {
-            if (string.IsNullOrEmpty(downloadUrl)) return false;
+            if (!IsAllowedDownloadUrl(downloadUrl))
+            {
+                App.Log("update rejected: invalid download url");
+                return false;
+            }
             if (Interlocked.CompareExchange(ref _installing, 1, 0) != 0) return false;
 
             try
@@ -228,6 +269,13 @@ namespace CustomTaskbar
                 using (var resp = await DownloadHttp.GetAsync(downloadUrl, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
                 {
                     resp.EnsureSuccessStatusCode();
+                    var finalUri = resp.RequestMessage?.RequestUri;
+                    if (finalUri == null || !IsAllowedDownloadUrl(finalUri.ToString()))
+                    {
+                        App.Log("update rejected: redirect to disallowed url");
+                        Interlocked.Exchange(ref _installing, 0);
+                        return false;
+                    }
                     using var src = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
                     using var dst = new FileStream(stagedExe, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
                     await src.CopyToAsync(dst).ConfigureAwait(false);
@@ -241,9 +289,37 @@ namespace CustomTaskbar
                     return false;
                 }
 
+                using (var vfs = File.OpenRead(stagedExe))
+                {
+                    int b0 = vfs.ReadByte(), b1 = vfs.ReadByte();
+                    if (b0 != 0x4D || b1 != 0x5A) // "MZ"
+                    {
+                        App.Log("update rejected: not a valid PE binary");
+                        vfs.Dispose();
+                        try { File.Delete(stagedExe); } catch { }
+                        Interlocked.Exchange(ref _installing, 0);
+                        return false;
+                    }
+                    string normExp = NormalizeSha256(expectedSha256);
+                    if (normExp != null)
+                    {
+                        vfs.Position = 0;
+                        string actual = Convert.ToHexString(SHA256.HashData(vfs)).ToLowerInvariant();
+                        if (!string.Equals(actual, normExp, StringComparison.OrdinalIgnoreCase))
+                        {
+                            App.Log($"update rejected: sha256 mismatch (expected {normExp}, got {actual})");
+                            vfs.Dispose();
+                            try { File.Delete(stagedExe); } catch { }
+                            Interlocked.Exchange(ref _installing, 0);
+                            return false;
+                        }
+                    }
+                }
+
                 string cmdPath = Path.Combine(Path.GetTempPath(), $"customtaskbar_upd_{Environment.ProcessId}.cmd");
                 string script =
                     "@echo off\r\n" +
+                    "chcp 65001 >nul\r\n" +
                     "setlocal\r\n" +
                     "set /a tries=0\r\n" +
                     ":waitproc\r\n" +
@@ -267,7 +343,7 @@ namespace CustomTaskbar
                     ":cleanup\r\n" +
                     "del /f /q \"%~f0\" >nul 2>nul\r\n";
 
-                File.WriteAllText(cmdPath, script, System.Text.Encoding.Default);
+                File.WriteAllText(cmdPath, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
                 Process.Start(new ProcessStartInfo("cmd.exe", $"/c \"\"{cmdPath}\"\"")
                 {

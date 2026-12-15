@@ -48,15 +48,22 @@ namespace CustomTaskbar
         /// <summary>Exe a shortcut points to (null for Store apps and special shortcuts).</summary>
         public static string ResolveTarget(string lnk)
         {
+            object shell = null, sc = null;
             try
             {
                 var type = Type.GetTypeFromProgID("WScript.Shell");
-                dynamic shell = Activator.CreateInstance(type);
-                dynamic sc = shell.CreateShortcut(lnk);
-                string target = sc.TargetPath;
+                if (type == null) return null;
+                shell = Activator.CreateInstance(type);
+                sc = ((dynamic)shell).CreateShortcut(lnk);
+                string target = ((dynamic)sc).TargetPath;
                 return string.IsNullOrWhiteSpace(target) ? null : target;
             }
             catch { return null; }
+            finally
+            {
+                try { if (sc != null && System.Runtime.InteropServices.Marshal.IsComObject(sc)) System.Runtime.InteropServices.Marshal.FinalReleaseComObject(sc); } catch { }
+                try { if (shell != null && System.Runtime.InteropServices.Marshal.IsComObject(shell)) System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell); } catch { }
+            }
         }
     }
 }

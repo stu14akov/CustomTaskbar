@@ -44,7 +44,8 @@ namespace CustomTaskbar
     {
         private static readonly HttpClient Http = CreateClient();
         private static volatile WeatherInfo _weather;
-        private static string _lastCity = "";
+        private static volatile string _lastCity = "";
+        private static volatile string _lastLang = "";
         private static int _fetching;
 
         public static WeatherInfo CurrentWeather => _weather;
@@ -59,19 +60,20 @@ namespace CustomTaskbar
         public static void RefreshWeatherAsync(string city, bool force = false)
         {
             string norm = (city ?? "").Trim();
+            string lang = Lang.Code;
             if (!force && _weather != null &&
                 string.Equals(_lastCity, norm, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(_lastLang, lang, StringComparison.OrdinalIgnoreCase) &&
                 (DateTime.Now - _weather.FetchedAt).TotalMinutes < 30)
                 return;
 
             if (Interlocked.CompareExchange(ref _fetching, 1, 0) != 0) return;
-            _lastCity = norm;
             Task.Run(async () =>
             {
                 try
                 {
                     string q = string.IsNullOrEmpty(norm) ? "" : Uri.EscapeDataString(norm);
-                    string url = $"https://wttr.in/{q}?format=j1&lang=ru";
+                    string url = $"https://wttr.in/{q}?format=j1&lang={lang}";
                     string json = await Http.GetStringAsync(url).ConfigureAwait(false);
                     using var doc = JsonDocument.Parse(json);
                     var root = doc.RootElement;
@@ -82,9 +84,10 @@ namespace CustomTaskbar
                     string feelsC = cur.GetProperty("FeelsLikeC").GetString();
                     string wind = cur.TryGetProperty("windspeedKmph", out var w) ? w.GetString() : "";
                     string code = cur.TryGetProperty("weatherCode", out var wc) ? wc.GetString() : "";
+                    string langProp = $"lang_{lang}";
                     string desc = "";
-                    if (cur.TryGetProperty("lang_ru", out var lru) && lru.GetArrayLength() > 0)
-                        desc = lru[0].GetProperty("value").GetString();
+                    if (cur.TryGetProperty(langProp, out var lcur) && lcur.GetArrayLength() > 0)
+                        desc = lcur[0].GetProperty("value").GetString();
                     else if (cur.TryGetProperty("weatherDesc", out var wd) && wd.GetArrayLength() > 0)
                         desc = wd[0].GetProperty("value").GetString();
 
@@ -108,8 +111,10 @@ namespace CustomTaskbar
                             if (d.TryGetProperty("hourly", out var hArr) && hArr.GetArrayLength() > 4)
                             {
                                 var h4 = hArr[4];
-                                if (h4.TryGetProperty("lang_ru", out var hl) && hl.GetArrayLength() > 0)
+                                if (h4.TryGetProperty(langProp, out var hl) && hl.GetArrayLength() > 0)
                                     dDesc = hl[0].GetProperty("value").GetString();
+                                else if (h4.TryGetProperty("weatherDesc", out var hwd) && hwd.GetArrayLength() > 0)
+                                    dDesc = hwd[0].GetProperty("value").GetString();
                             }
                             days.Add(new WeatherDay { Date = dStr, TempMin = tMin, TempMax = tMax, Desc = dDesc });
                         }
@@ -117,15 +122,17 @@ namespace CustomTaskbar
 
                     _weather = new WeatherInfo
                     {
-                        City = string.IsNullOrEmpty(areaName) ? "Локация" : areaName,
+                        City = string.IsNullOrEmpty(areaName) ? Lang.Get("Weather_LocationFallback") : areaName,
                         Temp = $"{tempC}°",
                         FeelsLike = $"{feelsC}°",
                         Desc = desc ?? "",
                         Icon = WeatherGlyph(code),
-                        Wind = string.IsNullOrEmpty(wind) ? "" : $"{wind} км/ч",
+                        Wind = string.IsNullOrEmpty(wind) ? "" : Lang.Format("Weather_WindUnit", wind),
                         Forecast = days,
                         FetchedAt = DateTime.Now
                     };
+                    _lastCity = norm;
+                    _lastLang = lang;
                 }
                 catch { }
                 finally { Interlocked.Exchange(ref _fetching, 0); }
@@ -223,7 +230,7 @@ namespace CustomTaskbar
             if (bestEv == null)
             {
                 string todayTag = $"{ShortDayName(now.DayOfWeek)} {now.Day}";
-                return (false, todayTag, "Нет событий", "Клик: добавить", "Календарь событий · Нажмите, чтобы добавить (напр.: 15:30 Созвон)");
+                return (false, todayTag, Lang.Get("Event_None"), Lang.Get("Event_ClickAdd"), Lang.Get("Cal_NewEventHint"));
             }
 
             string dayTag = $"{ShortDayName(bestAt.DayOfWeek)} {bestAt.Day}";
@@ -231,29 +238,24 @@ namespace CustomTaskbar
             TimeSpan left = bestAt - now;
             string countdown;
             if (left.TotalMinutes <= 0)
-                countdown = $"Сейчас · {timeText}";
+                countdown = $"{Lang.Get("Event_Now")} · {timeText}";
             else if (left.TotalMinutes < 60)
-                countdown = $"{timeText} · через {Math.Max(1, (int)Math.Ceiling(left.TotalMinutes))}м";
+                countdown = $"{timeText} · " + Lang.Format("Event_InMins", Math.Max(1, (int)Math.Ceiling(left.TotalMinutes)));
             else if (bestAt.Date == now.Date)
-                countdown = $"{timeText} · через {(int)left.TotalHours}ч {left.Minutes}м";
+                countdown = $"{timeText} · " + Lang.Format("Event_InHoursMins", (int)left.TotalHours, left.Minutes);
             else if (bestAt.Date == now.Date.AddDays(1))
-                countdown = $"Завтра {timeText}";
+                countdown = $"{Lang.Get("Event_Tomorrow")} {timeText}";
             else
                 countdown = $"{bestAt:dd.MM} {timeText}";
 
-            string tip = $"{bestEv.Title}\n{bestAt:dddd, d MMMM} в {timeText}\nКлик — открыть календарь событий";
+            string tip = $"{bestEv.Title}\n{bestAt.ToString("dddd, d MMMM", Lang.Culture)} {timeText}";
             return (true, dayTag, bestEv.Title.Trim(), countdown, tip);
         }
 
-        private static string ShortDayName(DayOfWeek dw) => dw switch
+        private static string ShortDayName(DayOfWeek dw)
         {
-            DayOfWeek.Monday => "ПН",
-            DayOfWeek.Tuesday => "ВТ",
-            DayOfWeek.Wednesday => "СР",
-            DayOfWeek.Thursday => "ЧТ",
-            DayOfWeek.Friday => "ПТ",
-            DayOfWeek.Saturday => "СБ",
-            _ => "ВС"
-        };
+            string s = Lang.Culture.DateTimeFormat.AbbreviatedDayNames[(int)dw];
+            return string.IsNullOrEmpty(s) ? dw.ToString()[..2].ToUpperInvariant() : s.TrimEnd('.').ToUpper(Lang.Culture);
+        }
     }
 }

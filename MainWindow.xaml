@@ -407,10 +407,12 @@
                     </StackPanel>
                 </Button>
                 <Button x:Name="NetWidgetBox" Style="{StaticResource BarButton}" Click="TaskManager_Click" Visibility="Collapsed">
-                    <StackPanel>
-                        <TextBlock x:Name="NetDownText" Foreground="{DynamicResource Fg}" FontSize="11"/>
-                        <TextBlock x:Name="NetUpText" Foreground="{DynamicResource Fg}" FontSize="11"/>
-                    </StackPanel>
+                    <Viewbox StretchDirection="DownOnly" Stretch="Uniform">
+                        <StackPanel>
+                            <TextBlock x:Name="NetDownText" Foreground="{DynamicResource Fg}" FontSize="11"/>
+                            <TextBlock x:Name="NetUpText" Foreground="{DynamicResource Fg}" FontSize="11"/>
+                        </StackPanel>
+                    </Viewbox>
                 </Button>
                 <Button x:Name="WeatherWidgetBox" Style="{StaticResource BarButton}" Click="Clock_Click" Padding="8,0" Visibility="Collapsed">
                     <TextBlock x:Name="WeatherShortText" Foreground="{DynamicResource Fg}" FontSize="12" VerticalAlignment="Center"/>
@@ -489,10 +491,12 @@
                 </Button>
                 <Button x:Name="ClockButton" Style="{StaticResource BarButton}" Click="Clock_Click" Margin="0,0,2,0" Padding="8,0">
                     <StackPanel x:Name="ClockOuterPanel" Orientation="Horizontal">
-                        <StackPanel VerticalAlignment="Center">
-                            <TextBlock x:Name="ClockText" HorizontalAlignment="Right" Foreground="{DynamicResource Fg}"/>
-                            <TextBlock x:Name="DateText" HorizontalAlignment="Right" Foreground="{DynamicResource Fg}"/>
-                        </StackPanel>
+                        <Viewbox StretchDirection="DownOnly" Stretch="Uniform" VerticalAlignment="Center">
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock x:Name="ClockText" HorizontalAlignment="Right" Foreground="{DynamicResource Fg}"/>
+                                <TextBlock x:Name="DateText" HorizontalAlignment="Right" Foreground="{DynamicResource Fg}"/>
+                            </StackPanel>
+                        </Viewbox>
                         <Grid x:Name="BellBox" Margin="10,0,0,0" VerticalAlignment="Center">
                             <TextBlock x:Name="BellGlyph" Style="{StaticResource Glyph}" Text="&#xEA8F;" FontSize="15" Margin="0"/>
                             <Border x:Name="NotifBadge" MinWidth="14" Height="14" CornerRadius="7" Background="{DynamicResource AccentBrush}"

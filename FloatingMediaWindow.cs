@@ -144,6 +144,7 @@ namespace CustomTaskbar
         private Brush _coverFallbackBg;
 
         public bool IsDragging => _dragging;
+        internal bool AllowClose { get; set; }
 
         public FloatingMediaWindow(Theme theme)
         {
@@ -214,6 +215,14 @@ namespace CustomTaskbar
             PreviewMouseLeftButtonUp += OnPreviewLeftUp;
             PreviewMouseWheel += OnMouseWheelSource;
             MouseRightButtonUp += OnRightClick;
+            Closing += (_, e) =>
+            {
+                StopDrag(savePos: false);
+                if (AllowClose) return;
+                e.Cancel = true;
+                Hide();
+            };
+            Closed += (_, _) => _dragTimer.Stop();
         }
 
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)

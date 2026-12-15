@@ -68,6 +68,20 @@ namespace CustomTaskbar
             return true;
         }
 
+        public void Dispose()
+        {
+            try
+            {
+                IntPtr tray = OurTray();
+                if (tray != IntPtr.Zero && _target != IntPtr.Zero && _src != null && GetProp(tray, "TaskbandHWND") == _src.Handle)
+                    SetProp(tray, "TaskbandHWND", _target);
+            }
+            catch { }
+            try { _src?.RemoveHook(WndProc); _src?.Dispose(); } catch { }
+            _src = null;
+            _target = IntPtr.Zero;
+        }
+
         [DllImport("shlwapi.dll", EntryPoint = "#8")] public static extern IntPtr SHLockShared(IntPtr hData, uint pid);
         [DllImport("shlwapi.dll", EntryPoint = "#9")] public static extern bool SHUnlockShared(IntPtr p);
         [StructLayout(LayoutKind.Sequential)]

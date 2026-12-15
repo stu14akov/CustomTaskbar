@@ -93,7 +93,7 @@ namespace CustomTaskbar
 
         // ---------- Layout Zones (Drag & Drop editor) ----------
         public List<string> ZoneLeft { get; set; } = new() { "Apps", "Folders" };
-        public List<string> ZoneCenter { get; set; } = new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Plugins" };
+        public List<string> ZoneCenter { get; set; } = new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Event", "Plugins" };
         public List<string> ZoneRight { get; set; } = new() { "Tray", "Quick", "Clock" };
 
         // ---------- Elements ----------
@@ -147,6 +147,7 @@ namespace CustomTaskbar
         public bool AutoStart { get; set; } = false;
         public bool AlwaysRunAsAdmin { get; set; } = true;
         public bool AutoUpdate { get; set; } = true;
+        public bool PluginsEnabled { get; set; } = false;
         public string InsiderKey { get; set; } = "";
 
         // ---------- Start & search ----------
@@ -199,10 +200,11 @@ namespace CustomTaskbar
             MultiMonitorAppsMode = from.MultiMonitorAppsMode;
             AlwaysRunAsAdmin = from.AlwaysRunAsAdmin;
             AutoUpdate = from.AutoUpdate;
+            PluginsEnabled = from.PluginsEnabled;
             InsiderKey = from.InsiderKey ?? "";
             MonitorConfigs = from.MonitorConfigs ?? new();
             ZoneLeft = from.ZoneLeft ?? new() { "Apps", "Folders" };
-            ZoneCenter = from.ZoneCenter ?? new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Plugins" };
+            ZoneCenter = from.ZoneCenter ?? new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Event", "Plugins" };
             ZoneRight = from.ZoneRight ?? new() { "Tray", "Quick", "Clock" };
             ShowFolderPills = from.ShowFolderPills;
             TaskbarFolders = from.TaskbarFolders ?? new();
@@ -257,25 +259,118 @@ namespace CustomTaskbar
             NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals
         };
 
+        private static readonly object _saveLock = new();
+
+        public void Sanitize()
+        {
+            var d = new Theme();
+            BackgroundMode ??= d.BackgroundMode;
+            Background ??= d.Background;
+            Background2 ??= d.Background2;
+            BackgroundImage ??= d.BackgroundImage;
+            ImageStretch ??= d.ImageStretch;
+            Position ??= d.Position;
+            BorderColor ??= d.BorderColor;
+            Accent ??= d.Accent;
+            Foreground ??= d.Foreground;
+            HoverBackground ??= d.HoverBackground;
+            ActiveBackground ??= d.ActiveBackground;
+            Alignment ??= d.Alignment;
+            ButtonStyle ??= d.ButtonStyle;
+            FontFamily = string.IsNullOrWhiteSpace(FontFamily) ? d.FontFamily : FontFamily;
+            FontSize = !double.IsFinite(FontSize) || FontSize <= 0 ? d.FontSize : Math.Clamp(FontSize, 6, 48);
+            EventEffect ??= d.EventEffect;
+            Language ??= d.Language;
+            MultiMonitorAppsMode ??= d.MultiMonitorAppsMode;
+            ClockFormat = string.IsNullOrWhiteSpace(ClockFormat) ? d.ClockFormat : ClockFormat;
+            DateFormat = string.IsNullOrWhiteSpace(DateFormat) ? d.DateFormat : DateFormat;
+            SelectedVpnPath ??= "";
+            PreviewStyle ??= d.PreviewStyle;
+            ActiveWorkspace = string.IsNullOrWhiteSpace(ActiveWorkspace) ? d.ActiveWorkspace : ActiveWorkspace;
+            MiddleClick ??= d.MiddleClick;
+            InsiderKey ??= "";
+            CustomStartImagePath ??= "";
+            CustomStartImageStretch ??= d.CustomStartImageStretch;
+            StartView ??= d.StartView;
+            StartPosition ??= d.StartPosition;
+            ActiveStartPreset = string.IsNullOrWhiteSpace(ActiveStartPreset) ? d.ActiveStartPreset : ActiveStartPreset;
+            WeatherCity ??= "";
+
+            MonitorConfigs ??= new();
+            ZoneLeft ??= new(d.ZoneLeft);
+            ZoneCenter ??= new(d.ZoneCenter);
+            ZoneRight ??= new(d.ZoneRight);
+            TaskbarFolders ??= new();
+            foreach (var f in TaskbarFolders)
+            {
+                if (f == null) continue;
+                f.Id = string.IsNullOrWhiteSpace(f.Id) ? Guid.NewGuid().ToString("N") : f.Id;
+                f.Name ??= d.TaskbarFolders.Count > 0 ? d.TaskbarFolders[0].Name : "Folder";
+                f.Glyph ??= "\xE8B7";
+                f.FolderPath ??= "";
+                f.Items ??= new();
+            }
+            TaskbarFolders.RemoveAll(f => f == null);
+            CustomVpnApps ??= new();
+            Workspaces ??= new();
+            foreach (var w in Workspaces)
+            {
+                if (w == null) continue;
+                w.Name ??= "Default";
+                w.Pinned ??= new();
+            }
+            Workspaces.RemoveAll(w => w == null);
+            PromotedTray ??= new();
+            HiddenTray ??= new();
+            StartPinnedFolders ??= new();
+            StartPinned ??= new();
+            StartPresets ??= new();
+            foreach (var p in StartPresets)
+            {
+                if (p == null) continue;
+                p.Name ??= d.ActiveStartPreset;
+                p.Pins ??= new();
+            }
+            StartPresets.RemoveAll(p => p == null);
+            Order ??= new();
+            Pinned ??= new();
+            Unpinned ??= new();
+        }
+
         public static Theme Load()
         {
             try
             {
                 if (File.Exists(FilePath))
-                    return JsonSerializer.Deserialize<Theme>(File.ReadAllText(FilePath, System.Text.Encoding.UTF8), Opts) ?? new Theme();
+                {
+                    var loaded = JsonSerializer.Deserialize<Theme>(File.ReadAllText(FilePath, System.Text.Encoding.UTF8), Opts) ?? new Theme();
+                    loaded.Sanitize();
+                    return loaded;
+                }
             }
             catch { return new Theme(); /* broken file: defaults, don't overwrite user's file */ }
 
             // First run: copy everything from the Windows taskbar.
             var t = ImportFromSystem();
-            try { t.Save(); } catch { }
+            t.Sanitize();
+            t.Save();
             return t;
         }
 
         public void Save()
         {
-            Directory.CreateDirectory(Folder);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, Opts), System.Text.Encoding.UTF8);
+            lock (_saveLock)
+            {
+                try
+                {
+                    Directory.CreateDirectory(Folder);
+                    string json = JsonSerializer.Serialize(this, Opts);
+                    string tmp = FilePath + ".tmp";
+                    File.WriteAllText(tmp, json, System.Text.Encoding.UTF8);
+                    File.Move(tmp, FilePath, overwrite: true);
+                }
+                catch (Exception ex) { try { App.Log("Theme.Save: " + ex.Message); } catch { } }
+            }
         }
 
         // ---------- import from Windows ----------
@@ -372,7 +467,12 @@ namespace CustomTaskbar
             return t;
         }
 
-        public Theme Clone() => JsonSerializer.Deserialize<Theme>(JsonSerializer.Serialize(this, Opts), Opts);
+        public Theme Clone()
+        {
+            var copy = JsonSerializer.Deserialize<Theme>(JsonSerializer.Serialize(this, Opts), Opts) ?? new Theme();
+            copy.Sanitize();
+            return copy;
+        }
 
         /// <summary>
         /// Factory look: colours, opacity, margins, corner radius, blur and layout.

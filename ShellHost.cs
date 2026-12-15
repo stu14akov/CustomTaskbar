@@ -126,6 +126,40 @@ namespace CustomTaskbar
             catch { }
         }
 
+        private static DateTime _lastExplorerRestart = DateTime.MinValue;
+
+        /// <summary>Переподключает хост трея и TaskbandProxy после перезапуска explorer.exe (с защитой от рекурсии).</summary>
+        public static void OnExplorerRestarted()
+        {
+            if (Manager == null) return;
+            var now = DateTime.UtcNow;
+            if ((now - _lastExplorerRestart).TotalMilliseconds < 2000) return;
+            _lastExplorerRestart = now;
+
+            RefreshTrayHost(forceResend: true);
+            try
+            {
+                Taskband?.Dispose();
+                Taskband = new TaskbandProxy();
+                if (!Taskband.Install()) Taskband = null;
+                else AskAppsToResend();
+            }
+            catch { }
+
+            Task.Run(async () =>
+            {
+                await Task.Delay(600).ConfigureAwait(false);
+                var disp = Application.Current?.Dispatcher;
+                if (disp == null) return;
+                _ = disp.BeginInvoke(() =>
+                {
+                    if (Manager == null) return;
+                    RefreshTrayHost(forceResend: false);
+                    AskAppsToResend();
+                });
+            });
+        }
+
         /// <summary>
         /// Tells every window "your taskbar button was created": apps answer by sending their
         /// thumbnail buttons, overlay badge and progress again — now through our proxy.
@@ -178,6 +212,8 @@ namespace CustomTaskbar
 
         public static void Stop()
         {
+            try { Taskband?.Dispose(); } catch { }
+            Taskband = null;
             try { Manager?.Dispose(); } catch { }
             Manager = null;
         }

@@ -616,13 +616,13 @@ namespace CustomTaskbar
             private DateTime _lastLaunch = DateTime.MinValue;
             private int _consecutiveFails;
             private int _connecting;
-            private bool _disposed;
+            private int _disposed;
 
-            private bool IsConnected => _pipe != null && _pipe.IsConnected;
+            private bool IsConnected => Volatile.Read(ref _disposed) == 0 && _pipe != null && _pipe.IsConnected;
 
             private void KickoffConnectIfNeeded()
             {
-                if (_disposed || IsConnected) return;
+                if (Volatile.Read(ref _disposed) != 0 || IsConnected) return;
                 double cooldown = _consecutiveFails >= 3 ? 20.0 : 4.0;
                 if ((DateTime.UtcNow - _lastLaunch).TotalSeconds < cooldown) return;
                 if (Interlocked.CompareExchange(ref _connecting, 1, 0) != 0) return;
@@ -635,7 +635,7 @@ namespace CustomTaskbar
             {
                 try
                 {
-                    if (_disposed) return;
+                    if (Volatile.Read(ref _disposed) != 0) return;
                     string exe = Environment.ProcessPath;
                     if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
                     {
@@ -656,7 +656,7 @@ namespace CustomTaskbar
                     }
 
                     var deadline = DateTime.UtcNow.AddSeconds(8);
-                    while (!_disposed && DateTime.UtcNow < deadline)
+                    while (Volatile.Read(ref _disposed) == 0 && DateTime.UtcNow < deadline)
                     {
                         var p = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
                         try
@@ -665,7 +665,7 @@ namespace CustomTaskbar
                             await _ioLock.WaitAsync().ConfigureAwait(false);
                             try
                             {
-                                if (_disposed)
+                                if (Volatile.Read(ref _disposed) != 0)
                                 {
                                     try { p.Dispose(); } catch { }
                                     return;
@@ -695,7 +695,7 @@ namespace CustomTaskbar
 
             private async Task<BridgeResp> SendAsync(BridgeReq req, int timeoutMs = 2500)
             {
-                if (_disposed) return null;
+                if (Volatile.Read(ref _disposed) != 0) return null;
                 if (!IsConnected)
                 {
                     KickoffConnectIfNeeded();
@@ -758,16 +758,20 @@ namespace CustomTaskbar
 
             public void Dispose()
             {
-                if (_disposed) return;
-                _disposed = true;
+                if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+                bool locked = false;
                 try
                 {
+                    locked = _ioLock.Wait(500);
                     if (_sw != null && _pipe != null && _pipe.IsConnected)
                         _sw.WriteLine("{\"Cmd\":\"quit\"}");
                 }
                 catch { }
-                CleanupPipe();
-                try { _ioLock.Dispose(); } catch { }
+                finally
+                {
+                    CleanupPipe();
+                    if (locked) try { _ioLock.Release(); } catch { }
+                }
             }
         }
     }

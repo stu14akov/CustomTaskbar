@@ -1,4 +1,6 @@
 ﻿using System;
+using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
@@ -85,11 +87,21 @@ namespace CustomTaskbar
         }
     }
 
+    public sealed class ConcurrentSet<T> : IEnumerable<T>
+    {
+        private readonly ConcurrentDictionary<T, byte> _dict = new();
+        public bool Add(T item) => _dict.TryAdd(item, 0);
+        public bool Remove(T item) => _dict.TryRemove(item, out _);
+        public bool Contains(T item) => _dict.ContainsKey(item);
+        public IEnumerator<T> GetEnumerator() => _dict.Keys.GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     public class WindowTracker
     {
         public ObservableCollection<TaskItem> Items { get; } = new();
         /// <summary>Our own taskbar HWNDs (one per monitor) — never shown as buttons.</summary>
-        public static readonly HashSet<IntPtr> Ignored = new();
+        public static readonly ConcurrentSet<IntPtr> Ignored = new();
         private readonly IntPtr _self;
         private readonly Dictionary<string, ImageSource> _fileIcons = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<TaskItem> _pinned = new();
@@ -119,9 +131,11 @@ namespace CustomTaskbar
             _unpinned = unpinned?.ToList() ?? new();
             _pinned.Clear();
             _pinnedByKey.Clear();
+            if (entries == null) return;
             var apps = ShellApps.All();
             foreach (var entry in entries)
             {
+                if (string.IsNullOrWhiteSpace(entry)) continue;
                 TaskItem item;
                 if (entry.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
                 {
@@ -257,6 +271,7 @@ namespace CustomTaskbar
         /// <summary>Moves a button while dragging; returns the new order of names.</summary>
         public List<string> Move(TaskItem item, int newIndex)
         {
+            if (Items.Count == 0) return _order;
             int old = Items.IndexOf(item);
             newIndex = Math.Clamp(newIndex, 0, Items.Count - 1);
             if (old >= 0 && old != newIndex) Items.Move(old, newIndex);
