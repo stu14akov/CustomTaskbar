@@ -9,6 +9,7 @@ namespace CustomTaskbar
     public partial class App : Application
     {
         internal const string AppId = "CustomTaskbar";
+        internal static readonly Stopwatch StartupTimer = Stopwatch.StartNew();
         private static Mutex _mutex;
         private static volatile bool _suppressRestoreOnExit;
         private static string WatchdogCancelName(int pid) => $"Local\\CustomTaskbar_WatchdogCancel_{pid}";

@@ -1045,7 +1045,17 @@ namespace CustomTaskbar
             try
             {
                 using var run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
-                if (run?.GetValue(name) != null) run.DeleteValue(name);
+                if (run == null) return;
+                if (run.GetValue(name) != null) run.DeleteValue(name, false);
+                if (run.GetValue("CustomTaskbartest") != null) run.DeleteValue("CustomTaskbartest", false);
+                foreach (var valName in run.GetValueNames())
+                {
+                    if (run.GetValue(valName) is string val &&
+                        val.IndexOf("CustomTaskbar.exe", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        run.DeleteValue(valName, false);
+                    }
+                }
             }
             catch { }
         }
@@ -1080,11 +1090,11 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <AllowHardTerminate>true</AllowHardTerminate>
     <StartWhenAvailable>true</StartWhenAvailable>
-    <RunOnlyIfNetworkAvailable>false</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
     <AllowStartOnDemand>true</AllowStartOnDemand>
     <Enabled>true</Enabled>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>7</Priority>
+    <Priority>4</Priority>
   </Settings>
   <Actions Context=""Author"">
     <Exec>
@@ -1097,9 +1107,18 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
                 using var p = Process.Start(new ProcessStartInfo("schtasks.exe", $"/Create /F /TN \"{taskName}\" /XML \"{xmlPath}\"")
                 {
                     CreateNoWindow = true,
-                    UseShellExecute = false
+                    UseShellExecute = false,
+                    RedirectStandardError = true
                 });
-                return p != null && p.WaitForExit(4000) && p.ExitCode == 0;
+                if (p == null || !p.WaitForExit(4000)) return false;
+                if (p.ExitCode != 0)
+                {
+                    string err = p.StandardError.ReadToEnd();
+                    App.Log($"schtasks /Create failed ({p.ExitCode}): {err}");
+                    return false;
+                }
+                App.Log($"schtasks /Create OK: {taskName} -> {exePath}");
+                return true;
             }
             catch { return false; }
             finally

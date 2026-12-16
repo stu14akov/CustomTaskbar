@@ -31,13 +31,15 @@ namespace CustomTaskbar
 
         public static void Start()
         {
-            ShellApps.PreloadAsync();
             Theme = Theme.Load();
             Lang.Set(Theme.Language);
+            SystemTaskbar.Hide();
+            long tHide = App.StartupTimer.ElapsedMilliseconds;
             TelemetryService.UpdateConfig(Theme);
-            TelemetryService.Start();
             SystemEvents.DisplaySettingsChanged += (_, _) => ScheduleSync();
             SyncCore();
+            long tSync = App.StartupTimer.ElapsedMilliseconds;
+            App.Log($"Startup: elevated={Native.IsSelfElevated()}, hide={tHide}ms, sync={tSync}ms");
 
             WinKeyHook.WinPressedAlone += () =>
                 Application.Current?.Dispatcher.BeginInvoke(HandleWinKeyPressed);
@@ -46,6 +48,11 @@ namespace CustomTaskbar
                     (BarUnderCursor() ?? Primary)?.ActivateSlot(n - 1));
             WinKeyHook.Install();
             Updater.StartAutoCheckIfEnabled();
+            Application.Current?.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+            {
+                TelemetryService.Start();
+                ShellApps.PreloadAsync();
+            });
         }
 
         private static void HandleWinKeyPressed()
