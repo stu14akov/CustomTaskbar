@@ -404,6 +404,7 @@ namespace CustomTaskbar
             Toggle("Таймер фокуса (Pomodoro)", "Компактный таймер 25/5 прямо на панели (ЛКМ — старт/пауза, ПКМ — меню)", nameof(Theme.WidgetPomodoro));
             Toggle("Переключатель профилей (Workspaces)", "Показывать активный профиль рабочего пространства на панели", nameof(Theme.WidgetWorkspace));
             Toggle(Lang.Get("Wid_NextEvent"), Lang.Get("Wid_NextEventDesc"), nameof(Theme.WidgetNextEvent));
+            Toggle(Lang.Get("Wid_Devices"), Lang.Get("Wid_DevicesDesc"), nameof(Theme.WidgetDevices));
 
             Header("Папки-пилюли на панели");
             Toggle(Lang.Get("Wid_FolderPills"), Lang.Get("Wid_FolderPillsDesc"), nameof(Theme.ShowFolderPills), rebuild: true);
@@ -1545,6 +1546,7 @@ namespace CustomTaskbar
             ("Pomodoro",  "🍅 Таймер Pomodoro"),
             ("Workspace", "📁 Профили (Workspaces)"),
             ("Event",     "📅 Ближайшее событие"),
+            ("Devices",   "🔋 Заряд устройств"),
             ("Plugins",   "🔌 Плагины"),
             ("Tray",      "📌 Трей и язык"),
             ("Quick",     "🔊 Сеть / Звук / Батарея"),
@@ -1564,7 +1566,7 @@ namespace CustomTaskbar
             });
 
             T.ZoneLeft ??= new() { "Apps", "Folders" };
-            T.ZoneCenter ??= new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Event", "Plugins" };
+            T.ZoneCenter ??= new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Event", "Devices", "Plugins" };
             T.ZoneRight ??= new() { "Tray", "Quick", "Clock" };
             if (!T.ZoneLeft.Contains("Folders", StringComparer.OrdinalIgnoreCase)
                 && !T.ZoneCenter.Contains("Folders", StringComparer.OrdinalIgnoreCase)
@@ -1582,6 +1584,14 @@ namespace CustomTaskbar
                 if (plugIdx >= 0) T.ZoneCenter.Insert(plugIdx, "Event");
                 else T.ZoneCenter.Add("Event");
             }
+            if (!T.ZoneLeft.Contains("Devices", StringComparer.OrdinalIgnoreCase)
+                && !T.ZoneCenter.Contains("Devices", StringComparer.OrdinalIgnoreCase)
+                && !T.ZoneRight.Contains("Devices", StringComparer.OrdinalIgnoreCase))
+            {
+                int plugIdx = T.ZoneCenter.FindIndex(x => string.Equals(x, "Plugins", StringComparison.OrdinalIgnoreCase));
+                if (plugIdx >= 0) T.ZoneCenter.Insert(plugIdx, "Devices");
+                else T.ZoneCenter.Add("Devices");
+            }
 
             var cols = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 12) };
             cols.Children.Add(BuildZoneColumn("Левая зона", T.ZoneLeft));
@@ -1592,7 +1602,7 @@ namespace CustomTaskbar
             ActionRow("Сбросить раскладку", "Вернуть расположение блоков по умолчанию", "Сбросить", () =>
             {
                 T.ZoneLeft = new() { "Apps", "Folders" };
-                T.ZoneCenter = new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Event", "Plugins" };
+                T.ZoneCenter = new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Event", "Devices", "Plugins" };
                 T.ZoneRight = new() { "Tray", "Quick", "Clock" };
                 Changed(rebuild: true);
             });

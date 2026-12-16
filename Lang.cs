@@ -330,6 +330,10 @@ namespace CustomTaskbar
             ["Wid_NetDesc"] = "Загрузка и отдача",
             ["Wid_NextEvent"] = "Ближайшее событие календаря",
             ["Wid_NextEventDesc"] = "Полоска следующей встречи/напоминания с обратным отсчётом (как в Lumabar)",
+            ["Wid_Devices"] = "Заряд устройств (Bluetooth / 2.4G)",
+            ["Wid_DevicesDesc"] = "Уровень заряда Bluetooth-клавиатур/наушников и мышей на базе Compx 2.4 ГГц",
+            ["Dev_Charging"] = "заряжается",
+            ["Dev_TooltipHint"] = "ЛКМ: параметры Bluetooth  |  ПКМ: обновить",
 
             // Settings -> Themes
             ["Themes_CreateHeader"] = "Создать свою тему",
@@ -828,6 +832,10 @@ namespace CustomTaskbar
             ["Wid_NetDesc"] = "Download and upload",
             ["Wid_NextEvent"] = "Next calendar event",
             ["Wid_NextEventDesc"] = "Shows your upcoming event and countdown right on the bar",
+            ["Wid_Devices"] = "Device battery (Bluetooth / 2.4G)",
+            ["Wid_DevicesDesc"] = "Shows battery levels for Bluetooth peripherals and Compx 2.4 GHz mice",
+            ["Dev_Charging"] = "charging",
+            ["Dev_TooltipHint"] = "Click: Bluetooth settings  |  Right-click: refresh",
 
             ["Themes_CreateHeader"] = "Create your own theme",
             ["Themes_SaveTitle"] = "Save your current setup",
@@ -1322,6 +1330,10 @@ namespace CustomTaskbar
             ["Wid_NetDesc"] = "Завантаження і віддача",
             ["Wid_NextEvent"] = "Найближча подія календаря",
             ["Wid_NextEventDesc"] = "Смужка наступної зустрічі/нагадування зі зворотним відліком",
+            ["Wid_Devices"] = "Заряд пристроїв (Bluetooth / 2.4G)",
+            ["Wid_DevicesDesc"] = "Рівень заряду Bluetooth-клавіатур/навушників та мишей на базі Compx 2.4 ГГц",
+            ["Dev_Charging"] = "заряджається",
+            ["Dev_TooltipHint"] = "ЛКМ: параметри Bluetooth  |  ПКМ: оновити",
 
             ["Themes_CreateHeader"] = "Створити власну тему",
             ["Themes_SaveTitle"] = "Зберегти поточне оформлення",

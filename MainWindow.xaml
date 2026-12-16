@@ -434,6 +434,11 @@
                         </StackPanel>
                     </StackPanel>
                 </Button>
+                <Button x:Name="DevicesWidgetBox" Style="{StaticResource BarButton}" Click="Devices_Click"
+                        MouseRightButtonUp="Devices_RightClick" Padding="6,0" Visibility="Collapsed"
+                        ToolTip="Заряд устройств">
+                    <StackPanel x:Name="DevicesInnerPanel" Orientation="Horizontal" VerticalAlignment="Center"/>
+                </Button>
                 <StackPanel x:Name="PluginsHost" Orientation="Horizontal" VerticalAlignment="Center"/>
             </StackPanel>
 

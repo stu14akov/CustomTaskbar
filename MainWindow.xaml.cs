@@ -48,7 +48,7 @@ namespace CustomTaskbar
         private FolderPopoverWindow _folderPopup;
         private System.Collections.Generic.List<(ITaskbarPlugin plugin, FrameworkElement ui)> _plugins = new();
         private PluginContext _pluginCtx;
-        private string _lastPomodoroText, _lastWeatherShort, _lastWorkspaceText, _lastEventKey;
+        private string _lastPomodoroText, _lastWeatherShort, _lastWorkspaceText, _lastEventKey, _lastDevicesKey;
         private Action _eventsChangedHandler;
         private int _lastNotifCount = -1;
         internal string DeviceName => _device;
@@ -411,6 +411,8 @@ namespace CustomTaskbar
             WorkspaceWidgetBox.Visibility = Vis(t.WidgetWorkspace);
             EventWidgetBox.Visibility = Vis(t.WidgetNextEvent);
             _lastEventKey = null;
+            if (!t.WidgetDevices) DevicesWidgetBox.Visibility = Visibility.Collapsed;
+            _lastDevicesKey = null;
 
             ApplyEdgeOrientation(edge, vertical, t);
             ApplyZoneLayout();
@@ -441,7 +443,7 @@ namespace CustomTaskbar
         private void ApplyZoneLayout()
         {
             _theme.ZoneLeft ??= new() { "Apps", "Folders" };
-            _theme.ZoneCenter ??= new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Event", "Plugins" };
+            _theme.ZoneCenter ??= new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Event", "Devices", "Plugins" };
             _theme.ZoneRight ??= new() { "Tray", "Quick", "Clock" };
             bool hasFoldersMod = _theme.ZoneLeft.Contains("Folders", StringComparer.OrdinalIgnoreCase)
                 || _theme.ZoneCenter.Contains("Folders", StringComparer.OrdinalIgnoreCase)
@@ -461,6 +463,15 @@ namespace CustomTaskbar
                 if (plugIdx >= 0) _theme.ZoneCenter.Insert(plugIdx, "Event");
                 else _theme.ZoneCenter.Add("Event");
             }
+            bool hasDevicesMod = _theme.ZoneLeft.Contains("Devices", StringComparer.OrdinalIgnoreCase)
+                || _theme.ZoneCenter.Contains("Devices", StringComparer.OrdinalIgnoreCase)
+                || _theme.ZoneRight.Contains("Devices", StringComparer.OrdinalIgnoreCase);
+            if (!hasDevicesMod)
+            {
+                int plugIdx = _theme.ZoneCenter.FindIndex(x => string.Equals(x, "Plugins", StringComparison.OrdinalIgnoreCase));
+                if (plugIdx >= 0) _theme.ZoneCenter.Insert(plugIdx, "Devices");
+                else _theme.ZoneCenter.Add("Devices");
+            }
 
             var map = new System.Collections.Generic.Dictionary<string, UIElement>(StringComparer.OrdinalIgnoreCase)
             {
@@ -473,6 +484,7 @@ namespace CustomTaskbar
                 ["Pomodoro"] = PomodoroWidgetBox,
                 ["Workspace"] = WorkspaceWidgetBox,
                 ["Event"] = EventWidgetBox,
+                ["Devices"] = DevicesWidgetBox,
                 ["Plugins"] = PluginsHost,
                 ["Tray"] = TrayBox,
                 ["Quick"] = QuickButton,
@@ -653,7 +665,7 @@ namespace CustomTaskbar
                     mb.Margin = new Thickness(0, 1, 0, 1);
                 }
 
-                foreach (var wBtn in new[] { StatsWidgetBox, NetWidgetBox, WeatherWidgetBox, PomodoroWidgetBox, WorkspaceWidgetBox, EventWidgetBox })
+                foreach (var wBtn in new[] { StatsWidgetBox, NetWidgetBox, WeatherWidgetBox, PomodoroWidgetBox, WorkspaceWidgetBox, EventWidgetBox, DevicesWidgetBox })
                 {
                     wBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
                     wBtn.Padding = new Thickness(0, 5, 0, 5);
@@ -679,6 +691,7 @@ namespace CustomTaskbar
                 EventTimeText.HorizontalAlignment = HorizontalAlignment.Center;
                 EventTimeText.TextAlignment = TextAlignment.Center;
                 EventTimeText.FontSize = 9.5;
+                DevicesInnerPanel.Orientation = Orientation.Vertical;
             }
             else
             {
@@ -775,7 +788,8 @@ namespace CustomTaskbar
                 PomodoroWidgetBox.Padding = new Thickness(8, 0, 8, 0);
                 WorkspaceWidgetBox.Padding = new Thickness(8, 0, 8, 0);
                 EventWidgetBox.Padding = new Thickness(6, 0, 6, 0);
-                foreach (var wBtn in new[] { StatsWidgetBox, NetWidgetBox, WeatherWidgetBox, PomodoroWidgetBox, WorkspaceWidgetBox, EventWidgetBox })
+                DevicesWidgetBox.Padding = new Thickness(6, 0, 6, 0);
+                foreach (var wBtn in new[] { StatsWidgetBox, NetWidgetBox, WeatherWidgetBox, PomodoroWidgetBox, WorkspaceWidgetBox, EventWidgetBox, DevicesWidgetBox })
                     wBtn.HorizontalAlignment = HorizontalAlignment.Left;
                 foreach (var tb in new[] { CpuText, RamText, NetDownText, NetUpText })
                 {
@@ -798,9 +812,10 @@ namespace CustomTaskbar
                 EventTimeText.HorizontalAlignment = HorizontalAlignment.Left;
                 EventTimeText.TextAlignment = TextAlignment.Left;
                 EventTimeText.FontSize = 10;
+                DevicesInnerPanel.Orientation = Orientation.Horizontal;
             }
 
-            _lastClockText = _lastDateText = _lastCpuText = _lastRamText = _lastNetDownText = _lastNetUpText = _lastWeatherShort = _lastPomodoroText = _lastWorkspaceText = _lastEventKey = null;
+            _lastClockText = _lastDateText = _lastCpuText = _lastRamText = _lastNetDownText = _lastNetUpText = _lastWeatherShort = _lastPomodoroText = _lastWorkspaceText = _lastEventKey = _lastDevicesKey = null;
 
             if (ChevronRotate != null)
             {
@@ -1362,6 +1377,93 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
                     EventTimeText.Text = ev.timeLabel;
                     EventTitleText.Opacity = ev.hasEvent ? 1.0 : 0.72;
                     EventWidgetBox.ToolTip = ev.tooltip;
+                }
+            }
+            if (_theme.WidgetDevices)
+            {
+                var devs = DeviceBatteryService.GetSnapshot();
+                if (devs.Count == 0)
+                {
+                    if (_lastDevicesKey != "")
+                    {
+                        _lastDevicesKey = "";
+                        DevicesWidgetBox.Visibility = Visibility.Collapsed;
+                    }
+                }
+                else
+                {
+                    if (DevicesWidgetBox.Visibility != Visibility.Visible)
+                        DevicesWidgetBox.Visibility = Visibility.Visible;
+
+                    string devKey = (vertical ? "V|" : "H|")
+                        + string.Join(";", devs.Select(d => $"{d.Id}:{d.Percent}:{d.IsCharging}"));
+                    if (_lastDevicesKey != devKey)
+                    {
+                        _lastDevicesKey = devKey;
+                        DevicesInnerPanel.Children.Clear();
+                        var iconFont = (FontFamily)Application.Current.Resources["IconFont"];
+                        int count = Math.Min(devs.Count, 4);
+                        for (int i = 0; i < count; i++)
+                        {
+                            var d = devs[i];
+                            string glyph = d.Kind switch
+                            {
+                                "Keyboard" => "\uE765",
+                                "Mouse" => "\uE962",
+                                "Headset" => "\uE7F6",
+                                "Gamepad" => "\uE7FC",
+                                _ => "\uE702"
+                            };
+
+                            Brush fgBrush = null;
+                            if (d.IsCharging) fgBrush = new SolidColorBrush(Color.FromRgb(0x6C, 0xCB, 0x5F));
+                            else if (d.Percent <= 15) fgBrush = new SolidColorBrush(Color.FromRgb(0xFF, 0x6B, 0x6B));
+                            else if (d.Percent <= 25) fgBrush = new SolidColorBrush(Color.FromRgb(0xF7, 0xB7, 0x31));
+
+                            var ic = new TextBlock
+                            {
+                                FontFamily = iconFont,
+                                Text = glyph,
+                                FontSize = vertical ? 10 : 12,
+                                VerticalAlignment = VerticalAlignment.Center,
+                                Margin = new Thickness(0, 0, vertical ? 2 : 4, 0)
+                            };
+                            var txt = new TextBlock
+                            {
+                                Text = d.IsCharging ? $"{d.Percent}%⚡" : $"{d.Percent}%",
+                                FontSize = vertical ? 9.5 : 11.5,
+                                FontWeight = FontWeights.SemiBold,
+                                VerticalAlignment = VerticalAlignment.Center
+                            };
+                            if (fgBrush != null)
+                            {
+                                ic.Foreground = fgBrush;
+                                txt.Foreground = fgBrush;
+                            }
+                            else
+                            {
+                                ic.SetResourceReference(TextBlock.ForegroundProperty, "Fg");
+                                txt.SetResourceReference(TextBlock.ForegroundProperty, "Fg");
+                            }
+
+                            var row = new StackPanel
+                            {
+                                Orientation = Orientation.Horizontal,
+                                VerticalAlignment = VerticalAlignment.Center,
+                                HorizontalAlignment = vertical ? HorizontalAlignment.Center : HorizontalAlignment.Left,
+                                Margin = vertical ? new Thickness(0, i > 0 ? 3 : 0, 0, 0) : new Thickness(i > 0 ? 8 : 0, 0, 0, 0)
+                            };
+                            row.Children.Add(ic);
+                            row.Children.Add(txt);
+                            DevicesInnerPanel.Children.Add(row);
+                        }
+
+                        var tipLines = devs.Select(d =>
+                            $"{d.Name} ({d.Transport}): {d.Percent}%" + (d.IsCharging ? $" ({Lang.Get("Dev_Charging")})" : "")
+                        ).ToList();
+                        tipLines.Add(Lang.Get("Dev_TooltipHint"));
+                        DevicesWidgetBox.ToolTip = string.Join("\n", tipLines);
+                    }
                 }
             }
             if (_theme.ShowNotificationCount)
@@ -2364,6 +2466,14 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
             }
             m.PlacementTarget = WorkspaceWidgetBox;
             m.IsOpen = true;
+        }
+
+        private void Devices_Click(object s, RoutedEventArgs e) => Native.LaunchShellTarget("ms-settings:bluetooth");
+
+        private void Devices_RightClick(object s, MouseButtonEventArgs e)
+        {
+            e.Handled = true;
+            DeviceBatteryService.RefreshNow();
         }
 
         private void EnsureDefaultWorkspaces()

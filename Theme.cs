@@ -93,7 +93,7 @@ namespace CustomTaskbar
 
         // ---------- Layout Zones (Drag & Drop editor) ----------
         public List<string> ZoneLeft { get; set; } = new() { "Apps", "Folders" };
-        public List<string> ZoneCenter { get; set; } = new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Event", "Plugins" };
+        public List<string> ZoneCenter { get; set; } = new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Event", "Devices", "Plugins" };
         public List<string> ZoneRight { get; set; } = new() { "Tray", "Quick", "Clock" };
 
         // ---------- Elements ----------
@@ -204,7 +204,7 @@ namespace CustomTaskbar
             InsiderKey = from.InsiderKey ?? "";
             MonitorConfigs = from.MonitorConfigs ?? new();
             ZoneLeft = from.ZoneLeft ?? new() { "Apps", "Folders" };
-            ZoneCenter = from.ZoneCenter ?? new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Event", "Plugins" };
+            ZoneCenter = from.ZoneCenter ?? new() { "Media", "Stats", "Net", "Weather", "Pomodoro", "Workspace", "Event", "Devices", "Plugins" };
             ZoneRight = from.ZoneRight ?? new() { "Tray", "Quick", "Clock" };
             ShowFolderPills = from.ShowFolderPills;
             TaskbarFolders = from.TaskbarFolders ?? new();
@@ -237,6 +237,7 @@ namespace CustomTaskbar
         public bool WidgetPomodoro { get; set; } = false;
         public bool WidgetWorkspace { get; set; } = false;
         public bool WidgetNextEvent { get; set; } = false;
+        public bool WidgetDevices { get; set; } = true;
 
         // ---------- Data ----------
         /// <summary>Button names in display order (copied from Windows, then changed by dragging).</summary>
@@ -606,6 +607,7 @@ namespace CustomTaskbar
             WidgetStats = d.WidgetStats;
             WidgetNetSpeed = d.WidgetNetSpeed;
             WidgetNextEvent = d.WidgetNextEvent;
+            WidgetDevices = d.WidgetDevices;
         }
     }
 }

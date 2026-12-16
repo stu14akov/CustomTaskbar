@@ -65,6 +65,7 @@ namespace CustomTaskbar
             _wantWeather = t.WidgetWeather || t.CustomClockFlyout;
             _weatherCity = t.WeatherCity ?? "";
             _gameModeThrottle = t.GameModeThrottle;
+            DeviceBatteryService.SetEnabled(t.WidgetDevices);
             if (mediaTurnedOn)
                 try { if (_wake.CurrentCount == 0) _wake.Release(); } catch { }
         }
@@ -76,6 +77,7 @@ namespace CustomTaskbar
             var token = _cts.Token;
             Task.Run(() => LoopAsync(token), token);
             Task.Run(() => MediaLoopAsync(token), token);
+            DeviceBatteryService.Start();
         }
 
         public static void Stop()
@@ -83,6 +85,7 @@ namespace CustomTaskbar
             try { _cts?.Cancel(); } catch { }
             _cts = null;
             _media.Stop();
+            DeviceBatteryService.Stop();
         }
 
         private static async Task DelayOrWakeAsync(int ms, CancellationToken token)

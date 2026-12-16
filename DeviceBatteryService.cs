@@ -1,0 +1,515 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
+
+namespace CustomTaskbar
+{
+    public sealed class DeviceBatteryInfo
+    {
+        public string Id { get; init; }
+        public string Name { get; init; }
+        public string Kind { get; init; }      // "Keyboard", "Mouse", "Headset", "Gamepad", "Other"
+        public int Percent { get; init; }
+        public bool IsCharging { get; init; }
+        public string Transport { get; init; } // "Bluetooth", "2.4G"
+    }
+
+    /// <summary>
+    /// Фоновый мониторинг уровня заряда беспроводных устройств:
+    /// - Bluetooth (универсально через SetupAPI DEVPKEY_Bluetooth_Battery);
+    /// - 2.4 ГГц мыши на чипе Compx (VID_1D57&amp;PID_FA60, включая AJAZZ 2.4G).
+    /// </summary>
+    internal static class DeviceBatteryService
+    {
+        private static readonly object _lock = new();
+        private static List<DeviceBatteryInfo> _btDevices = new();
+        private static readonly Dictionary<string, DeviceBatteryInfo> _hidDevices = new(StringComparer.OrdinalIgnoreCase);
+
+        private static CancellationTokenSource _cts;
+        private static CancellationTokenSource _hidReadCts;
+        private static readonly SemaphoreSlim _btWake = new(0, 1);
+        private static volatile bool _enabled;
+
+        public static void Start()
+        {
+            if (_cts != null) return;
+            _cts = new CancellationTokenSource();
+            var token = _cts.Token;
+            Task.Run(() => BtLoopAsync(token), token);
+            Task.Run(() => HidLoopAsync(token), token);
+        }
+
+        public static void Stop()
+        {
+            try { _hidReadCts?.Cancel(); } catch { }
+            try { _cts?.Cancel(); } catch { }
+            _cts = null;
+            _hidReadCts = null;
+            lock (_lock)
+            {
+                _btDevices.Clear();
+                _hidDevices.Clear();
+            }
+        }
+
+        public static void SetEnabled(bool enabled)
+        {
+            if (_enabled == enabled) return;
+            _enabled = enabled;
+            if (enabled)
+            {
+                WakeBt();
+            }
+            else
+            {
+                try { _hidReadCts?.Cancel(); } catch { }
+                lock (_lock)
+                {
+                    _btDevices.Clear();
+                    _hidDevices.Clear();
+                }
+            }
+        }
+
+        public static void RefreshNow()
+        {
+            if (!_enabled) return;
+            WakeBt();
+        }
+
+        private static void WakeBt()
+        {
+            try
+            {
+                if (_btWake.CurrentCount == 0)
+                    _btWake.Release();
+            }
+            catch { }
+        }
+
+        public static IReadOnlyList<DeviceBatteryInfo> GetSnapshot()
+        {
+            lock (_lock)
+            {
+                if (_btDevices.Count == 0 && _hidDevices.Count == 0)
+                    return Array.Empty<DeviceBatteryInfo>();
+
+                var all = new List<DeviceBatteryInfo>(_btDevices.Count + _hidDevices.Count);
+                all.AddRange(_btDevices);
+                all.AddRange(_hidDevices.Values);
+
+                return all
+                    .OrderBy(d => KindOrder(d.Kind))
+                    .ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            }
+        }
+
+        private static int KindOrder(string kind) => kind switch
+        {
+            "Keyboard" => 0,
+            "Mouse" => 1,
+            "Headset" => 2,
+            "Gamepad" => 3,
+            _ => 4
+        };
+
+        // ==================== Bluetooth (SetupAPI) ====================
+
+        private static async Task BtLoopAsync(CancellationToken token)
+        {
+            while (!token.IsCancellationRequested)
+            {
+                try
+                {
+                    if (_enabled)
+                    {
+                        var found = ScanBluetoothBatteries();
+                        lock (_lock)
+                        {
+                            _btDevices = found;
+                        }
+                    }
+                    await _btWake.WaitAsync(_enabled ? 20000 : 30000, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { break; }
+                catch
+                {
+                    try { await Task.Delay(5000, token).ConfigureAwait(false); } catch { break; }
+                }
+            }
+        }
+
+        private static List<DeviceBatteryInfo> ScanBluetoothBatteries()
+        {
+            var result = new List<DeviceBatteryInfo>();
+            var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            IntPtr devInfoSet = SetupDiGetClassDevs(IntPtr.Zero, null, IntPtr.Zero, DIGCF_ALLCLASSES | DIGCF_PRESENT);
+            if (devInfoSet == IntPtr.Zero || devInfoSet == new IntPtr(-1))
+                return result;
+
+            try
+            {
+                var devInfo = new SP_DEVINFO_DATA { cbSize = Marshal.SizeOf<SP_DEVINFO_DATA>() };
+                var keyBattery = new DEVPROPKEY { fmtid = new Guid("104EA319-6EE2-4701-BD47-8DDBF425BBE5"), pid = 2 };
+                var keyConnected = new DEVPROPKEY { fmtid = new Guid("83DA6326-97A6-4088-9453-A1923F573B29"), pid = 15 };
+                var keyFriendly = new DEVPROPKEY { fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), pid = 14 };
+                var keyDesc = new DEVPROPKEY { fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), pid = 2 };
+
+                byte[] propBuf = new byte[512];
+                char[] idBuf = new char[512];
+
+                for (uint i = 0; SetupDiEnumDeviceInfo(devInfoSet, i, ref devInfo); i++)
+                {
+                    if (!TryGetByteProperty(devInfoSet, ref devInfo, ref keyBattery, propBuf, out byte pct) || pct > 100)
+                        continue;
+
+                    if (TryGetByteProperty(devInfoSet, ref devInfo, ref keyConnected, propBuf, out byte conn) && conn == 0)
+                        continue;
+
+                    string name = GetStringProperty(devInfoSet, ref devInfo, ref keyFriendly, propBuf)
+                                  ?? GetStringProperty(devInfoSet, ref devInfo, ref keyDesc, propBuf);
+                    if (string.IsNullOrWhiteSpace(name))
+                        continue;
+
+                    name = name.Trim();
+                    if (!seenNames.Add(name))
+                        continue;
+
+                    string id = SetupDiGetDeviceInstanceIdW(devInfoSet, ref devInfo, idBuf, idBuf.Length, out int reqLen) && reqLen > 1
+                        ? new string(idBuf, 0, reqLen - 1)
+                        : name;
+
+                    result.Add(new DeviceBatteryInfo
+                    {
+                        Id = "BT:" + id,
+                        Name = name,
+                        Kind = DetectKind(name),
+                        Percent = pct,
+                        IsCharging = false,
+                        Transport = "Bluetooth"
+                    });
+                }
+            }
+            catch { }
+            finally
+            {
+                SetupDiDestroyDeviceInfoList(devInfoSet);
+            }
+
+            return result;
+        }
+
+        private static bool TryGetByteProperty(IntPtr set, ref SP_DEVINFO_DATA data, ref DEVPROPKEY key, byte[] buf, out byte value)
+        {
+            value = 0;
+            if (!SetupDiGetDevicePropertyW(set, ref data, ref key, out _, buf, buf.Length, out int req, 0) || req < 1)
+                return false;
+            value = buf[0];
+            return true;
+        }
+
+        private static string GetStringProperty(IntPtr set, ref SP_DEVINFO_DATA data, ref DEVPROPKEY key, byte[] buf)
+        {
+            if (!SetupDiGetDevicePropertyW(set, ref data, ref key, out uint propType, buf, buf.Length, out int req, 0))
+                return null;
+            if (propType != DEVPROP_TYPE_STRING || req < 2)
+                return null;
+            string s = Encoding.Unicode.GetString(buf, 0, Math.Min(req, buf.Length));
+            int nul = s.IndexOf('\0');
+            if (nul >= 0) s = s.Substring(0, nul);
+            return s;
+        }
+
+        private static string DetectKind(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return "Other";
+            string n = name.ToLowerInvariant();
+
+            if (n.Contains("keyboard") || n.Contains("клавиатур") || n.Contains(" kb") || n.EndsWith("kb")
+                || n.Contains("aula") || n.Contains("keychron") || n.Contains("rk61") || n.Contains("akko"))
+                return "Keyboard";
+
+            if (n.Contains("mouse") || n.Contains("мышь") || n.Contains("ajazz")
+                || n.Contains("logitech g") || n.Contains("razer") || n.Contains("superlight") || n.Contains("attack shark"))
+                return "Mouse";
+
+            if (n.Contains("headset") || n.Contains("headphone") || n.Contains("buds") || n.Contains("pods")
+                || n.Contains("airpods") || n.Contains("wh-") || n.Contains("wf-") || n.Contains("audio") || n.Contains("наушник"))
+                return "Headset";
+
+            if (n.Contains("controller") || n.Contains("gamepad") || n.Contains("xbox")
+                || n.Contains("dualsense") || n.Contains("dualshock") || n.Contains("геймпад"))
+                return "Gamepad";
+
+            return "Other";
+        }
+
+        // ==================== 2.4 ГГц HID Compx (VID_1D57&PID_FA60) ====================
+
+        private static async Task HidLoopAsync(CancellationToken token)
+        {
+            while (!token.IsCancellationRequested)
+            {
+                if (!_enabled)
+                {
+                    try { await Task.Delay(1500, token).ConfigureAwait(false); } catch { break; }
+                    continue;
+                }
+
+                string path = FindCompxBatteryHidPath(out string prodName);
+                if (string.IsNullOrEmpty(path))
+                {
+                    lock (_lock) _hidDevices.Remove("1D57:FA60");
+                    try { await Task.Delay(5000, token).ConfigureAwait(false); } catch { break; }
+                    continue;
+                }
+
+                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                _hidReadCts = readCts;
+
+                try
+                {
+                    using var handle = CreateFile(
+                        path,
+                        GENERIC_READ,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        IntPtr.Zero,
+                        OPEN_EXISTING,
+                        FILE_FLAG_OVERLAPPED,
+                        IntPtr.Zero);
+
+                    if (handle.IsInvalid)
+                    {
+                        lock (_lock) _hidDevices.Remove("1D57:FA60");
+                        try { await Task.Delay(5000, token).ConfigureAwait(false); } catch { break; }
+                        continue;
+                    }
+
+                    using var fs = new FileStream(handle, FileAccess.Read, 5, isAsync: true);
+                    byte[] buf = new byte[5];
+                    string mouseName = string.IsNullOrWhiteSpace(prodName) ? "AJAZZ 2.4G" : prodName;
+
+                    while (!readCts.Token.IsCancellationRequested && _enabled)
+                    {
+                        int n = await fs.ReadAsync(buf, 0, 5, readCts.Token).ConfigureAwait(false);
+                        if (n == 0) break;
+
+                        if (n == 5 && buf[0] == 0x03 && (buf[1] & 0x7F) == 0x65 && buf[2] == 0x40 && buf[4] <= 100)
+                        {
+                            int pct = buf[4];
+                            bool charging = buf[3] == 0x03;
+                            lock (_lock)
+                            {
+                                _hidDevices["1D57:FA60"] = new DeviceBatteryInfo
+                                {
+                                    Id = "HID:1D57:FA60",
+                                    Name = mouseName,
+                                    Kind = "Mouse",
+                                    Percent = pct,
+                                    IsCharging = charging,
+                                    Transport = "2.4G"
+                                };
+                            }
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch
+                {
+                    lock (_lock) _hidDevices.Remove("1D57:FA60");
+                }
+                finally
+                {
+                    if (ReferenceEquals(_hidReadCts, readCts))
+                        _hidReadCts = null;
+                }
+
+                if (!_enabled)
+                {
+                    lock (_lock) _hidDevices.Remove("1D57:FA60");
+                    continue;
+                }
+
+                try { await Task.Delay(5000, token).ConfigureAwait(false); } catch { break; }
+            }
+        }
+
+        private static string FindCompxBatteryHidPath(out string productName)
+        {
+            productName = null;
+            HidD_GetHidGuid(out Guid hidGuid);
+            IntPtr set = SetupDiGetClassDevs(ref hidGuid, null, IntPtr.Zero, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+            if (set == IntPtr.Zero || set == new IntPtr(-1))
+                return null;
+
+            try
+            {
+                var did = new SP_DEVICE_INTERFACE_DATA { cbSize = Marshal.SizeOf<SP_DEVICE_INTERFACE_DATA>() };
+                for (uint i = 0; SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref hidGuid, i, ref did); i++)
+                {
+                    var det = new SP_DEVICE_INTERFACE_DETAIL_DATA { cbSize = IntPtr.Size == 8 ? 8 : 6 };
+                    if (!SetupDiGetDeviceInterfaceDetail(set, ref did, ref det, Marshal.SizeOf(det), out _, IntPtr.Zero))
+                        continue;
+
+                    if (det.DevicePath == null || det.DevicePath.IndexOf("vid_1d57&pid_fa60", StringComparison.OrdinalIgnoreCase) < 0)
+                        continue;
+
+                    using var hProbe = CreateFile(det.DevicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+                    if (hProbe.IsInvalid) continue;
+
+                    if (HidD_GetPreparsedData(hProbe, out IntPtr pp))
+                    {
+                        try
+                        {
+                            if (HidP_GetCaps(pp, out var caps) == HIDP_STATUS_SUCCESS
+                                && caps.UsagePage == 0x000A && caps.InputReportByteLength == 5)
+                            {
+                                var sb = new StringBuilder(256);
+                                if (HidD_GetProductString(hProbe, sb, sb.Capacity * 2))
+                                {
+                                    string s = sb.ToString().Trim();
+                                    if (!string.IsNullOrWhiteSpace(s))
+                                        productName = s;
+                                }
+                                return det.DevicePath;
+                            }
+                        }
+                        finally
+                        {
+                            HidD_FreePreparsedData(pp);
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                SetupDiDestroyDeviceInfoList(set);
+            }
+
+            return null;
+        }
+
+        // ==================== Win32 P/Invoke ====================
+
+        private const uint DIGCF_PRESENT = 0x02;
+        private const uint DIGCF_ALLCLASSES = 0x04;
+        private const uint DIGCF_DEVICEINTERFACE = 0x10;
+        private const uint DEVPROP_TYPE_STRING = 0x00000012;
+
+        private const uint GENERIC_READ = 0x80000000;
+        private const uint FILE_SHARE_READ = 0x00000001;
+        private const uint FILE_SHARE_WRITE = 0x00000002;
+        private const uint OPEN_EXISTING = 3;
+        private const uint FILE_FLAG_OVERLAPPED = 0x40000000;
+        private const int HIDP_STATUS_SUCCESS = 0x00110000;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DEVPROPKEY
+        {
+            public Guid fmtid;
+            public uint pid;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SP_DEVINFO_DATA
+        {
+            public int cbSize;
+            public Guid ClassGuid;
+            public uint DevInst;
+            public IntPtr Reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SP_DEVICE_INTERFACE_DATA
+        {
+            public int cbSize;
+            public Guid InterfaceClassGuid;
+            public int Flags;
+            public IntPtr Reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct SP_DEVICE_INTERFACE_DETAIL_DATA
+        {
+            public int cbSize;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 512)]
+            public string DevicePath;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct HIDP_CAPS
+        {
+            public ushort Usage, UsagePage, InputReportByteLength, OutputReportByteLength, FeatureReportByteLength;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 17)]
+            public ushort[] Reserved;
+            public ushort NumberLinkCollectionNodes, NumberInputButtonCaps, NumberInputValueCaps, NumberInputDataIndices;
+            public ushort NumberOutputButtonCaps, NumberOutputValueCaps, NumberOutputDataIndices;
+            public ushort NumberFeatureButtonCaps, NumberFeatureValueCaps, NumberFeatureDataIndices;
+        }
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr SetupDiGetClassDevs(IntPtr ClassGuid, string Enumerator, IntPtr hwndParent, uint Flags);
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr SetupDiGetClassDevs(ref Guid ClassGuid, string Enumerator, IntPtr hwndParent, uint Flags);
+
+        [DllImport("setupapi.dll", SetLastError = true)]
+        private static extern bool SetupDiEnumDeviceInfo(IntPtr DeviceInfoSet, uint MemberIndex, ref SP_DEVINFO_DATA DeviceInfoData);
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool SetupDiGetDevicePropertyW(
+            IntPtr DeviceInfoSet, ref SP_DEVINFO_DATA DeviceInfoData, ref DEVPROPKEY PropertyKey,
+            out uint PropertyType, byte[] PropertyBuffer, int PropertyBufferSize, out int RequiredSize, uint Flags);
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool SetupDiGetDeviceInstanceIdW(
+            IntPtr DeviceInfoSet, ref SP_DEVINFO_DATA DeviceInfoData, char[] DeviceInstanceId,
+            int DeviceInstanceIdSize, out int RequiredSize);
+
+        [DllImport("setupapi.dll", SetLastError = true)]
+        private static extern bool SetupDiEnumDeviceInterfaces(
+            IntPtr DeviceInfoSet, IntPtr DeviceInfoData, ref Guid InterfaceClassGuid,
+            uint MemberIndex, ref SP_DEVICE_INTERFACE_DATA DeviceInterfaceData);
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool SetupDiGetDeviceInterfaceDetail(
+            IntPtr DeviceInfoSet, ref SP_DEVICE_INTERFACE_DATA DeviceInterfaceData,
+            ref SP_DEVICE_INTERFACE_DETAIL_DATA DeviceInterfaceDetailData, int DeviceInterfaceDetailDataSize,
+            out int RequiredSize, IntPtr DeviceInfoData);
+
+        [DllImport("setupapi.dll", SetLastError = true)]
+        private static extern bool SetupDiDestroyDeviceInfoList(IntPtr DeviceInfoSet);
+
+        [DllImport("hid.dll")]
+        private static extern void HidD_GetHidGuid(out Guid HidGuid);
+
+        [DllImport("hid.dll", SetLastError = true)]
+        private static extern bool HidD_GetPreparsedData(SafeFileHandle HidDeviceObject, out IntPtr PreparsedData);
+
+        [DllImport("hid.dll", SetLastError = true)]
+        private static extern bool HidD_FreePreparsedData(IntPtr PreparsedData);
+
+        [DllImport("hid.dll")]
+        private static extern int HidP_GetCaps(IntPtr PreparsedData, out HIDP_CAPS Capabilities);
+
+        [DllImport("hid.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool HidD_GetProductString(SafeFileHandle HidDeviceObject, StringBuilder Buffer, int BufferLength);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFile(
+            string lpFileName, uint dwDesiredAccess, uint dwShareMode,
+            IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+    }
+}
