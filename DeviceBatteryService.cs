@@ -23,17 +23,21 @@ namespace CustomTaskbar
     /// <summary>
     /// Фоновый мониторинг уровня заряда беспроводных устройств:
     /// - Bluetooth (универсально через SetupAPI DEVPKEY_Bluetooth_Battery);
-    /// - 2.4 ГГц мыши на чипе Compx (VID_1D57&amp;PID_FA60, включая AJAZZ 2.4G).
+    /// - 2.4 ГГц устройства на чипе Compx (VID_1D57, включая AJAZZ 2.4G);
+    /// - Logitech HID++ 2.0 (VID_046D: Lightspeed / Bolt / Unifying);
+    /// - Стандартный HID Battery (Feature Report UsagePage 0x06/0x20 и 0x85/0x66).
     /// </summary>
     internal static class DeviceBatteryService
     {
         private static readonly object _lock = new();
         private static List<DeviceBatteryInfo> _btDevices = new();
         private static readonly Dictionary<string, DeviceBatteryInfo> _hidDevices = new(StringComparer.OrdinalIgnoreCase);
+        private static List<DeviceBatteryInfo> _polledHidDevices = new();
 
         private static CancellationTokenSource _cts;
         private static CancellationTokenSource _hidReadCts;
         private static readonly SemaphoreSlim _btWake = new(0, 1);
+        private static readonly SemaphoreSlim _pollWake = new(0, 1);
         private static volatile bool _enabled;
 
         public static void Start()
@@ -43,6 +47,7 @@ namespace CustomTaskbar
             var token = _cts.Token;
             Task.Run(() => BtLoopAsync(token), token);
             Task.Run(() => HidLoopAsync(token), token);
+            Task.Run(() => PollExtraHidLoopAsync(token), token);
         }
 
         public static void Stop()
@@ -55,6 +60,7 @@ namespace CustomTaskbar
             {
                 _btDevices.Clear();
                 _hidDevices.Clear();
+                _polledHidDevices.Clear();
             }
         }
 
@@ -64,7 +70,7 @@ namespace CustomTaskbar
             _enabled = enabled;
             if (enabled)
             {
-                WakeBt();
+                WakeAll();
             }
             else
             {
@@ -73,6 +79,7 @@ namespace CustomTaskbar
                 {
                     _btDevices.Clear();
                     _hidDevices.Clear();
+                    _polledHidDevices.Clear();
                 }
             }
         }
@@ -80,15 +87,21 @@ namespace CustomTaskbar
         public static void RefreshNow()
         {
             if (!_enabled) return;
-            WakeBt();
+            WakeAll();
         }
 
-        private static void WakeBt()
+        private static void WakeAll()
         {
             try
             {
                 if (_btWake.CurrentCount == 0)
                     _btWake.Release();
+            }
+            catch { }
+            try
+            {
+                if (_pollWake.CurrentCount == 0)
+                    _pollWake.Release();
             }
             catch { }
         }
@@ -97,14 +110,21 @@ namespace CustomTaskbar
         {
             lock (_lock)
             {
-                if (_btDevices.Count == 0 && _hidDevices.Count == 0)
+                if (_btDevices.Count == 0 && _hidDevices.Count == 0 && _polledHidDevices.Count == 0)
                     return Array.Empty<DeviceBatteryInfo>();
 
-                var all = new List<DeviceBatteryInfo>(_btDevices.Count + _hidDevices.Count);
-                all.AddRange(_btDevices);
-                all.AddRange(_hidDevices.Values);
+                var byName = new Dictionary<string, DeviceBatteryInfo>(StringComparer.OrdinalIgnoreCase);
+                foreach (var d in _btDevices)
+                    byName[d.Name] = d;
+                foreach (var d in _polledHidDevices)
+                {
+                    if (!byName.ContainsKey(d.Name))
+                        byName[d.Name] = d;
+                }
+                foreach (var d in _hidDevices.Values)
+                    byName[d.Name] = d;
 
-                return all
+                return byName.Values
                     .OrderBy(d => KindOrder(d.Kind))
                     .ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
                     .ToList();
@@ -252,7 +272,7 @@ namespace CustomTaskbar
             return "Other";
         }
 
-        // ==================== 2.4 ГГц HID Compx (VID_1D57&PID_FA60) ====================
+        // ==================== 2.4 ГГц HID Compx (VID_1D57) ====================
 
         private static async Task HidLoopAsync(CancellationToken token)
         {
@@ -267,7 +287,7 @@ namespace CustomTaskbar
                 string path = FindCompxBatteryHidPath(out string prodName);
                 if (string.IsNullOrEmpty(path))
                 {
-                    lock (_lock) _hidDevices.Remove("1D57:FA60");
+                    lock (_lock) _hidDevices.Remove("Compx");
                     try { await Task.Delay(5000, token).ConfigureAwait(false); } catch { break; }
                     continue;
                 }
@@ -288,14 +308,16 @@ namespace CustomTaskbar
 
                     if (handle.IsInvalid)
                     {
-                        lock (_lock) _hidDevices.Remove("1D57:FA60");
+                        lock (_lock) _hidDevices.Remove("Compx");
                         try { await Task.Delay(5000, token).ConfigureAwait(false); } catch { break; }
                         continue;
                     }
 
                     using var fs = new FileStream(handle, FileAccess.Read, 5, isAsync: true);
                     byte[] buf = new byte[5];
-                    string mouseName = string.IsNullOrWhiteSpace(prodName) ? "AJAZZ 2.4G" : prodName;
+                    string mouseName = string.IsNullOrWhiteSpace(prodName) ? "Compx 2.4G" : prodName;
+                    string kind = DetectKind(mouseName);
+                    if (kind == "Other") kind = "Mouse";
 
                     while (!readCts.Token.IsCancellationRequested && _enabled)
                     {
@@ -308,11 +330,11 @@ namespace CustomTaskbar
                             bool charging = buf[3] == 0x03;
                             lock (_lock)
                             {
-                                _hidDevices["1D57:FA60"] = new DeviceBatteryInfo
+                                _hidDevices["Compx"] = new DeviceBatteryInfo
                                 {
-                                    Id = "HID:1D57:FA60",
+                                    Id = "HID:Compx:" + mouseName,
                                     Name = mouseName,
-                                    Kind = "Mouse",
+                                    Kind = kind,
                                     Percent = pct,
                                     IsCharging = charging,
                                     Transport = "2.4G"
@@ -327,7 +349,7 @@ namespace CustomTaskbar
                 }
                 catch
                 {
-                    lock (_lock) _hidDevices.Remove("1D57:FA60");
+                    lock (_lock) _hidDevices.Remove("Compx");
                 }
                 finally
                 {
@@ -337,7 +359,7 @@ namespace CustomTaskbar
 
                 if (!_enabled)
                 {
-                    lock (_lock) _hidDevices.Remove("1D57:FA60");
+                    lock (_lock) _hidDevices.Remove("Compx");
                     continue;
                 }
 
@@ -362,7 +384,7 @@ namespace CustomTaskbar
                     if (!SetupDiGetDeviceInterfaceDetail(set, ref did, ref det, Marshal.SizeOf(det), out _, IntPtr.Zero))
                         continue;
 
-                    if (det.DevicePath == null || det.DevicePath.IndexOf("vid_1d57&pid_fa60", StringComparison.OrdinalIgnoreCase) < 0)
+                    if (det.DevicePath == null || det.DevicePath.IndexOf("vid_1d57&", StringComparison.OrdinalIgnoreCase) < 0)
                         continue;
 
                     using var hProbe = CreateFile(det.DevicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
@@ -375,13 +397,7 @@ namespace CustomTaskbar
                             if (HidP_GetCaps(pp, out var caps) == HIDP_STATUS_SUCCESS
                                 && caps.UsagePage == 0x000A && caps.InputReportByteLength == 5)
                             {
-                                var sb = new StringBuilder(256);
-                                if (HidD_GetProductString(hProbe, sb, sb.Capacity * 2))
-                                {
-                                    string s = sb.ToString().Trim();
-                                    if (!string.IsNullOrWhiteSpace(s))
-                                        productName = s;
-                                }
+                                productName = ReadProductString(hProbe);
                                 return det.DevicePath;
                             }
                         }
@@ -401,6 +417,386 @@ namespace CustomTaskbar
             return null;
         }
 
+        // ==================== Опрос Logitech HID++ 2.0 и стандартного HID Battery ====================
+
+        private static async Task PollExtraHidLoopAsync(CancellationToken token)
+        {
+            while (!token.IsCancellationRequested)
+            {
+                try
+                {
+                    if (_enabled)
+                    {
+                        var found = await ScanExtraHidBatteriesAsync(token).ConfigureAwait(false);
+                        lock (_lock)
+                        {
+                            _polledHidDevices = found;
+                        }
+                    }
+                    await _pollWake.WaitAsync(_enabled ? 25000 : 30000, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { break; }
+                catch
+                {
+                    try { await Task.Delay(5000, token).ConfigureAwait(false); } catch { break; }
+                }
+            }
+        }
+
+        private static async Task<List<DeviceBatteryInfo>> ScanExtraHidBatteriesAsync(CancellationToken token)
+        {
+            var result = new List<DeviceBatteryInfo>();
+            var btNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            lock (_lock)
+            {
+                foreach (var b in _btDevices)
+                    btNames.Add(b.Name);
+            }
+
+            var hidCandidates = EnumerateExtraHidCandidates();
+            foreach (var cand in hidCandidates)
+            {
+                if (token.IsCancellationRequested) break;
+
+                if (cand.IsLogitechHidPp)
+                {
+                    var logi = await QueryLogitechHidPpAsync(cand, token).ConfigureAwait(false);
+                    foreach (var d in logi)
+                    {
+                        if (!btNames.Contains(d.Name))
+                            result.Add(d);
+                    }
+                }
+                else if (cand.HasFeatureValues)
+                {
+                    var std = QueryStandardHidBattery(cand);
+                    if (std != null && !btNames.Contains(std.Name))
+                        result.Add(std);
+                }
+            }
+
+            return result;
+        }
+
+        private sealed class ExtraHidCandidate
+        {
+            public string DevicePath { get; init; }
+            public string ProductName { get; init; }
+            public ushort InputReportLen { get; init; }
+            public ushort OutputReportLen { get; init; }
+            public ushort FeatureReportLen { get; init; }
+            public ushort NumFeatureValueCaps { get; init; }
+            public bool IsLogitechHidPp { get; init; }
+            public bool HasFeatureValues { get; init; }
+        }
+
+        private static List<ExtraHidCandidate> EnumerateExtraHidCandidates()
+        {
+            var list = new List<ExtraHidCandidate>();
+            HidD_GetHidGuid(out Guid hidGuid);
+            IntPtr set = SetupDiGetClassDevs(ref hidGuid, null, IntPtr.Zero, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+            if (set == IntPtr.Zero || set == new IntPtr(-1))
+                return list;
+
+            try
+            {
+                var did = new SP_DEVICE_INTERFACE_DATA { cbSize = Marshal.SizeOf<SP_DEVICE_INTERFACE_DATA>() };
+                for (uint i = 0; SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref hidGuid, i, ref did); i++)
+                {
+                    var det = new SP_DEVICE_INTERFACE_DETAIL_DATA { cbSize = IntPtr.Size == 8 ? 8 : 6 };
+                    if (!SetupDiGetDeviceInterfaceDetail(set, ref did, ref det, Marshal.SizeOf(det), out _, IntPtr.Zero))
+                        continue;
+
+                    string p = det.DevicePath;
+                    if (string.IsNullOrEmpty(p)) continue;
+
+                    using var hProbe = CreateFile(p, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+                    if (hProbe.IsInvalid) continue;
+
+                    if (!HidD_GetPreparsedData(hProbe, out IntPtr pp))
+                        continue;
+
+                    try
+                    {
+                        if (HidP_GetCaps(pp, out var caps) != HIDP_STATUS_SUCCESS)
+                            continue;
+
+                        bool isLogi = p.IndexOf("vid_046d&", StringComparison.OrdinalIgnoreCase) >= 0
+                            && caps.UsagePage == 0xFF00
+                            && caps.InputReportByteLength >= 20
+                            && caps.OutputReportByteLength >= 20;
+
+                        bool hasFeatureBattery = false;
+                        if (!isLogi && caps.FeatureReportByteLength > 1 && caps.NumberFeatureValueCaps > 0)
+                        {
+                            ushort len = caps.NumberFeatureValueCaps;
+                            var vcaps = new HIDP_VALUE_CAPS[len];
+                            if (HidP_GetValueCaps(HIDP_REPORT_TYPE_FEATURE, vcaps, ref len, pp) == HIDP_STATUS_SUCCESS)
+                            {
+                                for (int k = 0; k < len; k++)
+                                {
+                                    ushort up = vcaps[k].UsagePage;
+                                    ushort u = vcaps[k].UsageMin;
+                                    if ((up == 0x0006 && u == 0x0020) || (up == 0x0085 && u == 0x0066))
+                                    {
+                                        hasFeatureBattery = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!isLogi && !hasFeatureBattery)
+                            continue;
+
+                        list.Add(new ExtraHidCandidate
+                        {
+                            DevicePath = p,
+                            ProductName = ReadProductString(hProbe),
+                            InputReportLen = caps.InputReportByteLength,
+                            OutputReportLen = caps.OutputReportByteLength,
+                            FeatureReportLen = caps.FeatureReportByteLength,
+                            NumFeatureValueCaps = caps.NumberFeatureValueCaps,
+                            IsLogitechHidPp = isLogi,
+                            HasFeatureValues = hasFeatureBattery
+                        });
+                    }
+                    finally
+                    {
+                        HidD_FreePreparsedData(pp);
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                SetupDiDestroyDeviceInfoList(set);
+            }
+
+            return list;
+        }
+
+        private static DeviceBatteryInfo QueryStandardHidBattery(ExtraHidCandidate cand)
+        {
+            try
+            {
+                using var h = CreateFile(cand.DevicePath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+                if (h.IsInvalid) return null;
+                if (!HidD_GetPreparsedData(h, out IntPtr pp)) return null;
+                try
+                {
+                    ushort len = cand.NumFeatureValueCaps;
+                    var vcaps = new HIDP_VALUE_CAPS[len];
+                    if (HidP_GetValueCaps(HIDP_REPORT_TYPE_FEATURE, vcaps, ref len, pp) != HIDP_STATUS_SUCCESS)
+                        return null;
+
+                    for (int i = 0; i < len; i++)
+                    {
+                        ushort up = vcaps[i].UsagePage;
+                        ushort u = vcaps[i].UsageMin;
+                        if (!((up == 0x0006 && u == 0x0020) || (up == 0x0085 && u == 0x0066)))
+                            continue;
+
+                        var report = new byte[cand.FeatureReportLen];
+                        report[0] = vcaps[i].ReportID;
+                        if (!HidD_GetFeature(h, report, report.Length))
+                            continue;
+
+                        if (HidP_GetUsageValue(HIDP_REPORT_TYPE_FEATURE, up, 0, u, out uint rawVal, pp, report, (uint)report.Length) != HIDP_STATUS_SUCCESS)
+                            continue;
+
+                        int min = vcaps[i].LogicalMin;
+                        int max = vcaps[i].LogicalMax;
+                        int pct;
+                        if (max > min && max != 100)
+                            pct = (int)Math.Round(((double)rawVal - min) * 100.0 / (max - min));
+                        else
+                            pct = (int)rawVal;
+
+                        if (pct < 0 || pct > 100) continue;
+
+                        string name = string.IsNullOrWhiteSpace(cand.ProductName) ? "HID Device" : cand.ProductName;
+                        return new DeviceBatteryInfo
+                        {
+                            Id = "HIDSTD:" + cand.DevicePath,
+                            Name = name,
+                            Kind = DetectKind(name),
+                            Percent = pct,
+                            IsCharging = false,
+                            Transport = "2.4G"
+                        };
+                    }
+                }
+                finally
+                {
+                    HidD_FreePreparsedData(pp);
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static async Task<List<DeviceBatteryInfo>> QueryLogitechHidPpAsync(ExtraHidCandidate cand, CancellationToken token)
+        {
+            var found = new List<DeviceBatteryInfo>();
+            try
+            {
+                using var h = CreateFile(
+                    cand.DevicePath,
+                    GENERIC_READ | GENERIC_WRITE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    IntPtr.Zero,
+                    OPEN_EXISTING,
+                    FILE_FLAG_OVERLAPPED,
+                    IntPtr.Zero);
+                if (h.IsInvalid) return found;
+
+                int outLen = Math.Max(20, (int)cand.OutputReportLen);
+                int inLen = Math.Max(20, (int)cand.InputReportLen);
+                using var fs = new FileStream(h, FileAccess.ReadWrite, Math.Max(outLen, inLen), isAsync: true);
+
+                string baseName = string.IsNullOrWhiteSpace(cand.ProductName) ? "Logitech 2.4G" : cand.ProductName;
+                byte[] receiverIndices = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06 };
+
+                var direct = await TryReadLogitechSlotAsync(fs, outLen, inLen, 0xFF, baseName, cand.DevicePath, token).ConfigureAwait(false);
+                if (direct != null)
+                {
+                    found.Add(direct);
+                    return found;
+                }
+
+                foreach (byte idx in receiverIndices)
+                {
+                    if (token.IsCancellationRequested) break;
+                    var slotDev = await TryReadLogitechSlotAsync(fs, outLen, inLen, idx, $"{baseName} #{idx}", cand.DevicePath, token).ConfigureAwait(false);
+                    if (slotDev != null)
+                        found.Add(slotDev);
+                }
+
+                if (found.Count == 1 && found[0].Name.EndsWith(" #1", StringComparison.Ordinal))
+                {
+                    var only = found[0];
+                    found[0] = new DeviceBatteryInfo
+                    {
+                        Id = only.Id,
+                        Name = baseName,
+                        Kind = only.Kind,
+                        Percent = only.Percent,
+                        IsCharging = only.IsCharging,
+                        Transport = only.Transport
+                    };
+                }
+            }
+            catch { }
+            return found;
+        }
+
+        private static async Task<DeviceBatteryInfo> TryReadLogitechSlotAsync(
+            FileStream fs, int outLen, int inLen, byte devIdx, string name, string devPath, CancellationToken token)
+        {
+            const byte swId = 0x0A;
+
+            // 1) Пробуем 0x1004 (UNIFIED_BATTERY), затем 0x1000 (BATTERY_STATUS)
+            byte featIdx = await HidPpGetFeatureIndexAsync(fs, outLen, inLen, devIdx, 0x1004, swId, token).ConfigureAwait(false);
+            byte queryFunc = 0x1A; // fn 1 = get_status
+            if (featIdx == 0)
+            {
+                featIdx = await HidPpGetFeatureIndexAsync(fs, outLen, inLen, devIdx, 0x1000, swId, token).ConfigureAwait(false);
+                queryFunc = 0x0A; // fn 0 = GetBatteryLevelStatus
+            }
+            if (featIdx == 0) return null;
+
+            byte[] req = new byte[outLen];
+            req[0] = 0x11;
+            req[1] = devIdx;
+            req[2] = featIdx;
+            req[3] = queryFunc;
+
+            byte[] resp = await HidPpTransactAsync(fs, req, inLen, devIdx, featIdx, queryFunc, token).ConfigureAwait(false);
+            if (resp == null || resp.Length < 7) return null;
+
+            int pct = resp[4];
+            if (pct > 100) return null;
+
+            bool charging = resp[6] is 1 or 2 or 3;
+            string kind = DetectKind(name);
+            if (kind == "Other") kind = "Mouse";
+
+            return new DeviceBatteryInfo
+            {
+                Id = $"LOGI:{devIdx}:{devPath}",
+                Name = name,
+                Kind = kind,
+                Percent = pct,
+                IsCharging = charging,
+                Transport = "2.4G"
+            };
+        }
+
+        private static async Task<byte> HidPpGetFeatureIndexAsync(
+            FileStream fs, int outLen, int inLen, byte devIdx, ushort featureId, byte swId, CancellationToken token)
+        {
+            byte[] req = new byte[outLen];
+            req[0] = 0x11;
+            req[1] = devIdx;
+            req[2] = 0x00; // IRoot
+            req[3] = swId; // GetFeature (fn=0)
+            req[4] = (byte)(featureId >> 8);
+            req[5] = (byte)(featureId & 0xFF);
+
+            byte[] resp = await HidPpTransactAsync(fs, req, inLen, devIdx, 0x00, swId, token).ConfigureAwait(false);
+            if (resp == null || resp.Length < 5) return 0;
+            return resp[4];
+        }
+
+        private static async Task<byte[]> HidPpTransactAsync(
+            FileStream fs, byte[] req, int inLen, byte devIdx, byte expectedFeatIdx, byte expectedFuncSw, CancellationToken token)
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeoutCts.CancelAfter(250);
+
+            try
+            {
+                await fs.WriteAsync(req, 0, req.Length, timeoutCts.Token).ConfigureAwait(false);
+                byte[] buf = new byte[inLen];
+
+                while (!timeoutCts.Token.IsCancellationRequested)
+                {
+                    int n = await fs.ReadAsync(buf, 0, buf.Length, timeoutCts.Token).ConfigureAwait(false);
+                    if (n < 7) continue;
+
+                    // Ошибка HID++ 1.0/2.0 (0x8F или 0xFF) для нашего устройства
+                    if (buf[1] == devIdx && (buf[2] == 0x8F || buf[2] == 0xFF))
+                        return null;
+
+                    if (buf[0] == 0x11 && buf[1] == devIdx && buf[2] == expectedFeatIdx && buf[3] == expectedFuncSw)
+                    {
+                        var copy = new byte[n];
+                        Buffer.BlockCopy(buf, 0, copy, 0, n);
+                        return copy;
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static string ReadProductString(SafeFileHandle handle)
+        {
+            try
+            {
+                var sb = new StringBuilder(256);
+                if (HidD_GetProductString(handle, sb, sb.Capacity * 2))
+                {
+                    string s = sb.ToString().Trim();
+                    if (!string.IsNullOrWhiteSpace(s))
+                        return s;
+                }
+            }
+            catch { }
+            return null;
+        }
+
         // ==================== Win32 P/Invoke ====================
 
         private const uint DIGCF_PRESENT = 0x02;
@@ -409,11 +805,13 @@ namespace CustomTaskbar
         private const uint DEVPROP_TYPE_STRING = 0x00000012;
 
         private const uint GENERIC_READ = 0x80000000;
+        private const uint GENERIC_WRITE = 0x40000000;
         private const uint FILE_SHARE_READ = 0x00000001;
         private const uint FILE_SHARE_WRITE = 0x00000002;
         private const uint OPEN_EXISTING = 3;
         private const uint FILE_FLAG_OVERLAPPED = 0x40000000;
         private const int HIDP_STATUS_SUCCESS = 0x00110000;
+        private const int HIDP_REPORT_TYPE_FEATURE = 2;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct DEVPROPKEY
@@ -446,6 +844,18 @@ namespace CustomTaskbar
             public int cbSize;
             [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 512)]
             public string DevicePath;
+        }
+
+        [StructLayout(LayoutKind.Explicit, Size = 72)]
+        private struct HIDP_VALUE_CAPS
+        {
+            [FieldOffset(0)] public ushort UsagePage;
+            [FieldOffset(2)] public byte ReportID;
+            [FieldOffset(12)] public byte IsRange;
+            [FieldOffset(40)] public int LogicalMin;
+            [FieldOffset(44)] public int LogicalMax;
+            [FieldOffset(56)] public ushort UsageMin;
+            [FieldOffset(58)] public ushort UsageMax;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -506,6 +916,17 @@ namespace CustomTaskbar
 
         [DllImport("hid.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool HidD_GetProductString(SafeFileHandle HidDeviceObject, StringBuilder Buffer, int BufferLength);
+
+        [DllImport("hid.dll", SetLastError = true)]
+        private static extern bool HidD_GetFeature(SafeFileHandle HidDeviceObject, [Out] byte[] ReportBuffer, int ReportBufferLength);
+
+        [DllImport("hid.dll")]
+        private static extern int HidP_GetValueCaps(int ReportType, [Out] HIDP_VALUE_CAPS[] ValueCaps, ref ushort ValueCapsLength, IntPtr PreparsedData);
+
+        [DllImport("hid.dll")]
+        private static extern int HidP_GetUsageValue(
+            int ReportType, ushort UsagePage, ushort LinkCollection, ushort Usage,
+            out uint UsageValue, IntPtr PreparsedData, byte[] Report, uint ReportLength);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern SafeFileHandle CreateFile(
